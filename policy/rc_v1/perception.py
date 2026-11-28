@@ -10,8 +10,11 @@ few cm off in judged runs, so wrist measurements are preferred and side ones are
 from __future__ import annotations
 
 import base64
+import os
 import io
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -20,6 +23,9 @@ from .geometry import (CELL, KEYPOINTS, Camera, calibrate_camera, fit_fixture_po
 
 PART_IDS = tuple(CELL["parts"])
 SIDE_WEIGHT = 0.15  # side-camera evidence counts this much against one wrist measurement
+CLASSICAL_MIN_CONF = 0.30    # classical fallback: silhouette-fit confidence a part needs to be offered
+CLASSICAL_VETO_CONF = 0.60   # ... and to overrule the network's size label for the same physical part
+CLASSICAL_SAME_PART = 0.03   # metres: a network and a classical estimate this close are one part
 
 
 def decode_jpeg(b64: str) -> np.ndarray:
@@ -56,6 +62,8 @@ class PartEstimate:
     tip_px: np.ndarray | None = None    # bolts: shank end pixel in `camera`
     camera: object = None               # the geometry.Camera the pixels belong to (exact wrist or calibrated side)
     seen_from: np.ndarray | None = None  # that camera's world xy
+    detector: str = "network"           # "classical" when fallback_detect found it (no network involved)
+    truncated: bool = False             # classical only: the part is cut by the image border (size less sure)
 
 
 def part_rest_height(part_id: str) -> float:
@@ -68,12 +76,84 @@ def part_rest_height(part_id: str) -> float:
     return 0.5 * max(p.get("thickness") or 0.003, 0.003)
 
 
+# Metric size check of bolt labels. A bolt's silhouette width hardly depends on which way it points: the
+# widths of its head and shank, scaled by its depth from the camera, tell the three sizes apart. Per camera,
+# a Gaussian in (log head width, log shank width) per size, fitted on the part detector's own masks in
+# practice renders it never trained on (perception: natalie/policy-v1 sizecheck; held-out seeds: the
+# geometry alone labelled 618 of 723 bolts right, the detector's class 440).
+BOLT_SIZES = ("bolt_m16x50", "bolt_m24x70", "bolt_m30x100")
+RELABEL_MARGIN = 0.5                # log-likelihood the geometry must prefer another size by
+# A mask can only look shorter than its bolt (foreshortening), never longer: a smaller size is refused for a
+# mask longer than that size ever measured (held-out: wrong relabels 33 -> 1, right labels 622 -> 654 of 723).
+BOLT_MAX_LENGTH = {"bolt_m16x50": 0.084, "bolt_m24x70": 0.135}
+with open(Path(__file__).resolve().parent / "assets" / "bolt_size_model.json") as _f:
+    BOLT_SIZE_MODEL = json.load(_f)   # fitted to part_seg.pt @8488f02; a weights folder may carry its own
+
+
+def load_size_model(part_weights: str) -> dict:
+    """The size model fitted to this detector's masks: bolt_size_model.json next to the weights, else the default."""
+    p = Path(part_weights).parent / "bolt_size_model.json"
+    if p.exists():
+        with open(p) as f:
+            return json.load(f)
+    return BOLT_SIZE_MODEL
+
+
+def metric_widths(inst: "Instance", cam: Camera) -> tuple[float, float, float] | None:
+    """(shank width, head width, length) of an instance in metres at its depth, or None."""
+    p = cam.to_plane(inst.centroid, part_rest_height(inst.part_id))
+    if p is None:
+        return None
+    depth = -float((np.asarray(p) - cam.pos) @ cam.rot[:, 2])
+    if depth <= 0:
+        return None
+    k = depth / cam.f
+    ys, xs = np.nonzero(inst.mask)
+    pts = np.stack([xs, ys], 1).astype(float)
+    t = (pts - inst.centroid) @ inst.axis_px
+    n = (pts - inst.centroid) @ np.array([-inst.axis_px[1], inst.axis_px[0]])
+    edges = np.linspace(t.min(), t.max(), 11)
+    w = [np.ptp(n[(t >= a) & (t <= b)]) + 1 for a, b in zip(edges[:-1], edges[1:]) if ((t >= a) & (t <= b)).sum() > 2]
+    if len(w) < 4:
+        return None
+    return float(np.percentile(w, 25) * k), float(max(w) * k), float((np.ptp(t) + 1) * k)
+
+
+def checked_size(inst: "Instance", cam: Camera, size_model: dict | None = None) -> str:
+    """The instance's part id, with a bolt's size replaced by the one its measured widths fit best, when
+    that fit is clearly better. A smaller size is never taken from a mask cut off by the image border."""
+    model = (size_model or BOLT_SIZE_MODEL).get(inst.camera)
+    if inst.part_id not in BOLT_SIZES or model is None:
+        return inst.part_id
+    m = metric_widths(inst, cam)
+    if m is None or min(m[:2]) <= 0:
+        return inst.part_id
+    v = np.log([m[1], m[0]])
+    ll = {}
+    for t, g in model.items():
+        dv, cov = v - np.asarray(g["mean"]), np.asarray(g["cov"])
+        ll[t] = -0.5 * float(dv @ np.linalg.solve(cov, dv)) - 0.5 * float(np.log(np.linalg.det(cov)))
+    best = max(ll, key=ll.get)
+    if best == inst.part_id or ll[best] - ll[inst.part_id] <= RELABEL_MARGIN:
+        return inst.part_id
+    if BOLT_SIZES.index(best) < BOLT_SIZES.index(inst.part_id):
+        if m[2] > BOLT_MAX_LENGTH[best]:
+            return inst.part_id
+        ys, xs = np.nonzero(inst.mask)
+        h, w = inst.mask.shape
+        if xs.min() <= 1 or ys.min() <= 1 or xs.max() >= w - 2 or ys.max() >= h - 2:
+            return inst.part_id
+    return best
+
+
 class Perception:
     def __init__(self, part_weights: str, seat_weights: str | None, device: str | None = None):
         from ultralytics import YOLO
         self.parts = YOLO(part_weights)
         self.seats = YOLO(seat_weights) if seat_weights else None
         self.device = device
+        self.size_check = os.environ.get("RC_SIZE_CHECK", "1") != "0"
+        self.size_model = load_size_model(part_weights)
 
     # ------------------------------------------------------------------ raw detections
     def detect_parts(self, img: np.ndarray, camera: str, conf: float = 0.25) -> list[Instance]:
@@ -95,6 +175,18 @@ class Perception:
             ax = vt[0]
             out.append(Instance(camera, name, float(cf), m, cen, ax, float(np.ptp(pts @ ax)), int(len(xs))))
         return out
+
+    size_check = True   # RC_SIZE_CHECK=0 turns the metric relabel off (set in __init__)
+
+    def checked(self, insts: list[Instance], cam: Camera) -> list[Instance]:
+        if not self.size_check:
+            return insts
+        for inst in insts:
+            new = checked_size(inst, cam, self.size_model)
+            if new != inst.part_id:
+                inst.relabelled_from = inst.part_id
+                inst.part_id = new
+        return insts
 
     def detect_seats(self, img: np.ndarray, conf: float = 0.25) -> np.ndarray | None:
         """(11, 3) array of (u, v, confidence) for the fixture keypoints, or None."""
@@ -208,8 +300,8 @@ class Perception:
             if cam_name not in views:
                 continue
             out = []
-            for inst in sorted((i for i in self.detect_parts(views[cam_name], cam_name) if i.part_id == part_id),
-                               key=lambda i: -i.conf):
+            for inst in sorted((i for i in self.checked(self.detect_parts(views[cam_name], cam_name), cams[cam_name])
+                                if i.part_id == part_id), key=lambda i: -i.conf):
                 loc = self.locate(inst, cams[cam_name])
                 if loc is not None:
                     out.append(self.orient(inst, cams[cam_name], PartEstimate(part_id, loc[0], loc[1], cam_name, inst.conf)))
@@ -224,7 +316,8 @@ class Perception:
         for cam_name in order:
             if cam_name not in views:
                 continue
-            insts = [i for i in self.detect_parts(views[cam_name], cam_name) if i.part_id == part_id]
+            insts = [i for i in self.checked(self.detect_parts(views[cam_name], cam_name), cams[cam_name])
+                     if i.part_id == part_id]
             insts.sort(key=lambda i: -i.conf)
             for inst in insts[:1]:
                 loc = self.locate(inst, cams[cam_name])
@@ -237,6 +330,67 @@ class Perception:
                 break
         return best
 
+
+    # ------------------------------------------------------------------ classical fallback (no network)
+    def classical_parts(self, views, cams, fixture=None, order=("right",)) -> list:
+        """Every kit part the classical detector sees (fallback_detect: bright metal blobs, size class from a
+        metric silhouette fit with the calibrated camera), as PartEstimates like find_all's. Right camera
+        only by default: that is the view it was measured on (290 of 290 labelled bolts, right size)."""
+        from . import fallback_detect as fd
+        out = []
+        for cam_name in order:
+            if cam_name not in views or cam_name not in cams:
+                continue
+            cam = cams[cam_name]
+            bgr = np.ascontiguousarray(views[cam_name][..., ::-1])   # the policy holds RGB frames
+            for p in fd.find_parts(bgr, cam, fixture, kit_only=True):
+                est = self._classical_estimate(p, cam_name, cam)
+                if est is not None:
+                    out.append(est)
+        return out
+
+    def _classical_estimate(self, p, cam_name: str, cam: Camera):
+        ys, xs = np.nonzero(p.mask)
+        if p.conf < CLASSICAL_MIN_CONF or len(xs) < 8:
+            return None
+        pts = np.stack([xs, ys], 1).astype(float)
+        _, _, vt = np.linalg.svd(pts - pts.mean(0), full_matrices=False)
+        centre = np.asarray(p.centre_px, float)
+        if p.head_px is not None:   # bolts: xy is used as the centre of mass (fixture.bolt_pinch): cast that pixel
+            d = CELL["parts"][p.part_id]
+            along = (d["com"][0] - d["tip_x"]) / (d["head_local_x"] - d["tip_x"])
+            centre = np.asarray(p.tip_px, float) + along * (np.asarray(p.head_px, float) - np.asarray(p.tip_px, float))
+        inst = Instance(cam_name, p.part_id, float(p.conf), p.mask, centre, vt[0],
+                        float(np.ptp(pts @ vt[0])), int(len(xs)))
+        loc = self.locate(inst, cam)
+        if loc is None:
+            return None
+        est = self.orient(inst, cam, PartEstimate(p.part_id, loc[0], loc[1], cam_name, float(p.conf)))
+        est.detector = "classical"
+        est.truncated = bool(p.truncated)
+        if p.head_px is not None:   # bolts: the fitted model's head centre and shank end, not mask percentiles
+            z = part_rest_height(p.part_id)
+            a, b = cam.to_plane(p.tip_px, z), cam.to_plane(p.head_px, z)
+            est.head_px, est.tip_px = np.asarray(p.head_px, float), np.asarray(p.tip_px, float)
+            est.camera, est.seen_from = cam, np.asarray(cam.pos[:2], float)
+            if a is not None and b is not None and np.linalg.norm((b - a)[:2]) > 1e-6:
+                est.axis_xy = (b - a)[:2] / np.linalg.norm((b - a)[:2])
+                est.head_known = True
+        return est
+
+    def classical_veto(self, ests: list, classical: list) -> list:
+        """Drop network estimates whose size label the classical detector contradicts: same place, same
+        shape, another size, seen whole and with confidence (the network reads many M24 bolts as M30)."""
+        keep = []
+        for e in ests:
+            shape = e.part_id.split("_")[0]
+            rivals = [c for c in classical if c.part_id.split("_")[0] == shape
+                      and np.linalg.norm(c.xy - e.xy) <= CLASSICAL_SAME_PART]
+            wrong = [c for c in rivals if c.part_id != e.part_id and c.conf >= CLASSICAL_VETO_CONF
+                     and not getattr(c, "truncated", False)]
+            if not wrong or any(c.part_id == e.part_id for c in rivals):
+                keep.append(e)
+        return keep
 
     def calibrate_sides(self, keypoints: dict, fixture, cams: dict[str, Camera], min_conf: float = 0.5,
                         max_reproj_px: float = 6.0) -> dict[str, Camera]:
