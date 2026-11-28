@@ -1,0 +1,210 @@
+<mujoco model="ur12e">
+  <compiler angle="radian" meshdir="assets/"/>
+
+  <option timestep="0.005" impratio="10" integrator="implicitfast" cone="elliptic"/>
+
+  <size nkey="1"/>
+
+  <default>
+    <default class="gripper/main">
+      <default class="gripper/2f140">
+        <material specular="0.7" shininess="0.4"/>
+        <joint axis="1 0 0"/>
+        <general biastype="affine"/>
+        <default class="gripper/driver">
+          <joint solreflimit="0.005" solimplimit="0.95 0.99" range="-0.8 0" armature="0.005" damping="0.1"/>
+        </default>
+        <default class="gripper/follower">
+          <joint solreflimit="0.005" solimplimit="0.95 0.99" range="-0.8757 0.8757" armature="0.001" pos="0 0.005 -0.0175"/>
+        </default>
+        <default class="gripper/spring_link">
+          <joint stiffness="0.05" range="-0.8 0.296706" springref="-25.62" armature="0.001" damping="0.00125"/>
+        </default>
+        <default class="gripper/coupler">
+          <joint solreflimit="0.005" solimplimit="0.95 0.99" range="0 1.57" armature="0.001"/>
+        </default>
+        <default class="gripper/visual">
+          <geom type="mesh" contype="0" conaffinity="0" group="2"/>
+        </default>
+        <default class="gripper/collision">
+          <geom type="mesh" condim="4" group="3"/>
+          <default class="gripper/pad_box1">
+            <geom size="0.0135 0.0325 0.00375" type="box" priority="1" friction="0.7 0.01296" solref="0.004" solimp="0.95 0.99" rgba="0.55 0.55 0.55 1"/>
+          </default>
+        </default>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="gripper/metal" rgba="0.58 0.58 0.58 1"/>
+    <material name="gripper/silicone" rgba="0.1882 0.1882 0.1882 1"/>
+    <material name="gripper/gray" rgba="0.4627 0.4627 0.4627 1"/>
+    <material name="gripper/black" rgba="0.149 0.149 0.149 1"/>
+  </asset>
+
+  <worldbody>
+    <body name="base_link" gravcomp="1">
+      <inertial pos="0 0 0" mass="0.0001" diaginertia="1e-08 1e-08 1e-08"/>
+      <body name="base_link_inertia" quat="0 0 0 1" gravcomp="1">
+        <inertial pos="0 0 0" quat="0.5 0.5 -0.5 0.5" mass="4" diaginertia="0.01125 0.00610633 0.00610633"/>
+        <body name="shoulder_link" pos="0 0 0.1807" gravcomp="1">
+          <inertial pos="0.021 -0.027 0" quat="0.988634 -0.000680926 0.148578 -0.0229591" mass="7.369" diaginertia="0.0353866 0.0352903 0.0202532"/>
+          <joint name="shoulder_pan_joint" range="-6.28319 6.28319" actuatorfrcrange="-330 330" armature="0.1"/>
+          <geom name="shoulder_collision" size="0.078 0.07" type="capsule" group="3" friction="0.5" density="0"/>
+          <body name="upper_arm_link" quat="0.707107 0.707107 0 0" gravcomp="1">
+            <inertial pos="-0.2327 0 0.158" quat="0.500033 0.499784 0.489585 0.510381" mass="13.051" diaginertia="0.77068 0.769758 0.0278114"/>
+            <joint name="shoulder_lift_joint" range="-6.28319 6.28319" actuatorfrcrange="-330 330" armature="0.1"/>
+            <geom name="upper_arm_joint_collision" size="0.075 0.07" pos="0 0 0.08" type="capsule" group="3" friction="0.5" density="0"/>
+            <geom name="upper_arm_collision" size="0.065 0.23" pos="-0.31 0 0.1762" quat="0.707107 0 0.707107 0" type="capsule" group="3" friction="0.5" density="0"/>
+            <body name="forearm_link" pos="-0.6127 0 0" gravcomp="1">
+              <inertial pos="-0.33155 0 0.068" quat="0.492051 0.507971 0.507346 0.492394" mass="3.989" diaginertia="0.30928 0.306743 0.00985709"/>
+              <joint name="elbow_joint" range="-2.79253 2.79253" actuatorfrcrange="-150 150" armature="0.1"/>
+              <geom name="forearm_collision" size="0.048 0.2" pos="-0.28 0 0.04" quat="0.707107 0 0.707107 0" type="capsule" group="3" friction="0.5" density="0"/>
+              <body name="wrist_1_link" pos="-0.57155 0 0.17415" gravcomp="1">
+                <inertial pos="0 -0.018 0.007" quat="0.525776 0.850564 -0.0100431 9.45801e-05" mass="2.1" diaginertia="0.00296017 0.00269992 0.00209991"/>
+                <joint name="wrist_1_joint" range="-6.28319 6.28319" actuatorfrcrange="-54 54" armature="0.1"/>
+                <geom name="wrist_1_collision" size="0.045 0.04" pos="0 -0.06 0" quat="0.707107 -0.707107 0 0" type="capsule" group="3" friction="0.5" density="0"/>
+                <body name="wrist_2_link" pos="0 -0.11985 -2.45816e-11" quat="0.707107 0.707107 0 0" gravcomp="1">
+                  <inertial pos="0 0.018 -0.007" quat="0.525776 0.850564 -0.0100431 9.45801e-05" mass="1.98" diaginertia="0.00296017 0.00269992 0.00209991"/>
+                  <joint name="wrist_2_joint" range="-6.28319 6.28319" actuatorfrcrange="-54 54" armature="0.1"/>
+                  <geom name="wrist_2_collision" size="0.042 0.03" pos="0 0.05 0" quat="0.707107 0.707107 0 0" type="capsule" group="3" friction="0.5" density="0"/>
+                  <body name="wrist_3_link" pos="0 0.11655 -2.39048e-11" quat="0.707107 -0.707107 0 0" gravcomp="1">
+                    <inertial pos="0 0 -0.026" quat="0.707107 0 0 0.707107" mass="0.615" diaginertia="0.00041 0.0004 0.00034"/>
+                    <joint name="wrist_3_joint" range="-6.28319 6.28319" actuatorfrcrange="-54 54" armature="0.1"/>
+                    <geom name="wrist_3_collision" size="0.045 0.025" pos="0 0 -0.025" type="cylinder" group="3" friction="0.5" density="0"/>
+                    <body name="flange" quat="0.5 -0.5 -0.5 -0.5" gravcomp="1">
+                      <inertial pos="0 0 0" quat="0.5 -0.5 -0.5 -0.5" mass="0.0001" diaginertia="1e-08 1e-08 1e-08"/>
+                      <body name="tool0" quat="0.5 0.5 0.5 0.5" gravcomp="1">
+                        <inertial pos="0 0 0" quat="0.5 0.5 0.5 0.5" mass="0.0001" diaginertia="1e-08 1e-08 1e-08"/>
+                        <frame name="tool_mount" quat="0.19509 0 0 0.980785">
+                          <geom name="spacer_collision" size="0.0315 0.0122" pos="0 0 0.0122" type="cylinder" group="3" friction="0.5" density="0"/>
+                          <geom name="wrist_camera_visual" size="0.04475 0.0125 0.01535" pos="0.00027 0.116216 0.0507016" quat="0.980785 0.19509 0 0" type="box" contype="0" conaffinity="0" group="1" rgba="0.08 0.08 0.09 1" density="0"/>
+                          <geom name="wrist_mount_puck_collision" size="0.045 0.0122" pos="0 0 0.0058" type="cylinder" group="3" friction="0.5" density="0"/>
+                          <geom name="wrist_mount_tube_collision" size="0.011 0.034" pos="0 0.079 0.0056" quat="0.707107 0.707107 0 0" type="cylinder" group="3" friction="0.5" density="0"/>
+                          <geom name="wrist_mount_plate_collision" size="0.045 0.01175 0.019" pos="0 0.12465 0.0136" type="box" group="3" friction="0.5" density="0"/>
+                          <geom name="wrist_camera_collision" size="0.04475 0.0125 0.01535" pos="0.00027 0.116216 0.0507016" quat="0.980785 0.19509 0 0" type="box" group="3" friction="0.5" density="0"/>
+                          <camera name="wrist" quat="0 0 0.980786 0.195089" pos="0.014 0.1103 0.0649" fovy="61.1"/>
+                          <frame name="gripper_mount" pos="0 0 0.0244">
+                            <body name="gripper/base_mount" childclass="gripper/2f140" pos="0 0 0.007" gravcomp="1">
+                              <inertial pos="-0.000362422 8.49945e-05 -5.83601e-05" quat="-0.00046114 0.706089 0.00048147 0.708123" mass="0.149766" diaginertia="0.000102085 5.34574e-05 5.20504e-05"/>
+                              <site name="gripper/grasp_site" pos="0 0 0.1" quat="0.707107 0 0 -0.707107" rgba="0 1 0 1"/>
+                              <site name="gripperframe" pos="0 0 0.1" quat="0.707107 0 0 -0.707107"/>
+                              <body name="gripper/base" pos="0 0 0.0038" quat="0.707107 0 0 -0.707107" gravcomp="1">
+                                <inertial pos="0 -2.70394e-05 0.0354675" quat="0.999999 -0.00152849 0 0" mass="0.777441" diaginertia="0.000260285 0.000225381 0.000152708"/>
+                                <body name="gripper/right_driver" pos="0 0.030601 0.054905" quat="0 0 0.911903 0.410405" gravcomp="1">
+                                  <inertial pos="-0.000200102 0.00857872 0.0079765" quat="0.391646 0.920116 8.23684e-05 -4.62984e-05" mass="0.0196158" diaginertia="6.34154e-06 6.19448e-06 6.52812e-07"/>
+                                  <joint name="gripper/right_driver_joint" class="gripper/driver"/>
+                                  <body name="gripper/right_coupler" pos="0 0.01822 0.026001" gravcomp="1">
+                                    <inertial pos="0.000163875 0.0458404 -0.0117804" quat="0.881368 0.472423 -0.0024451 -0.000996122" mass="0.0311462" diaginertia="2.96023e-05 2.79814e-05 4.39017e-06"/>
+                                    <joint name="gripper/right_coupler_joint" class="gripper/coupler"/>
+                                  </body>
+                                </body>
+                                <body name="gripper/right_spring_link" pos="0 0.0127 0.06142" quat="0 0 -0.913546 -0.406736" gravcomp="1">
+                                  <inertial pos="0.000123012 0.0507851 0.00103969" quat="0.497203 0.502496 -0.507943 0.492221" mass="0.0271177" diaginertia="2.83809e-05 2.61936e-05 2.81319e-06"/>
+                                  <joint name="gripper/right_spring_link_joint" class="gripper/spring_link"/>
+                                  <body name="gripper/right_follower" pos="0 0.107454 0.0145185" quat="0.935013 -0.354613 0 0" gravcomp="1">
+                                    <inertial pos="0.000119314 0.0339244 -0.021841" quat="0.545437 0.430197 -0.442938 0.566776" mass="0.0261503" diaginertia="1.62408e-05 1.59131e-05 2.38936e-06"/>
+                                    <joint name="gripper/right_follower_joint" class="gripper/follower"/>
+                                    <geom name="gripper/right_pad1" class="gripper/pad_box1" pos="0 0.0457554 -0.0272203" mass="0"/>
+                                    <body name="gripper/right_pad" pos="0 0.012 -0.0276" quat="0.707107 -0.707107 0 0" gravcomp="1">
+                                      <inertial pos="0 -0.0025 0.0185" quat="0.707107 0 0 0.707107" mass="0.0035" diaginertia="4.73958e-07 3.64583e-07 1.23958e-07"/>
+                                    </body>
+                                  </body>
+                                </body>
+                                <body name="gripper/left_driver" pos="0 -0.0306011 0.054904" quat="0.410405 0.911903 0 0" gravcomp="1">
+                                  <inertial pos="-0.000200102 0.00857872 0.0079765" quat="0.391646 0.920116 8.23684e-05 -4.62984e-05" mass="0.0196158" diaginertia="6.34154e-06 6.19448e-06 6.52812e-07"/>
+                                  <joint name="gripper/left_driver_joint" class="gripper/driver"/>
+                                  <body name="gripper/left_coupler" pos="0 0.01822 0.026001" gravcomp="1">
+                                    <inertial pos="0.000163875 0.0458404 -0.0117804" quat="0.881368 0.472423 -0.0024451 -0.000996122" mass="0.0311462" diaginertia="2.96023e-05 2.79814e-05 4.39017e-06"/>
+                                    <joint name="gripper/left_coupler_joint" class="gripper/coupler"/>
+                                  </body>
+                                </body>
+                                <body name="gripper/left_spring_link" pos="0 -0.0127 0.06142" quat="0.410405 0.911903 0 0" gravcomp="1">
+                                  <inertial pos="0.000123012 0.0507851 0.00103969" quat="0.497203 0.502496 -0.507943 0.492221" mass="0.0271177" diaginertia="2.83809e-05 2.61936e-05 2.81319e-06"/>
+                                  <joint name="gripper/left_spring_link_joint" class="gripper/spring_link"/>
+                                  <body name="gripper/left_follower" pos="0 0.107454 0.0145185" quat="0.935013 -0.354613 0 0" gravcomp="1">
+                                    <inertial pos="0.000119314 0.0339244 -0.021841" quat="0.545437 0.430197 -0.442938 0.566776" mass="0.0261503" diaginertia="1.62408e-05 1.59131e-05 2.38936e-06"/>
+                                    <joint name="gripper/left_follower_joint" class="gripper/follower"/>
+                                    <geom name="gripper/left_pad1" class="gripper/pad_box1" pos="0 0.0457554 -0.0272203" mass="0"/>
+                                    <body name="gripper/left_pad" pos="0 0.012 -0.0276" quat="0.707107 -0.707107 0 0" gravcomp="1">
+                                      <inertial pos="0 -0.0025 0.0185" quat="0.707107 0 0 0.707107" mass="0.0035" diaginertia="4.73958e-07 3.64583e-07 1.23958e-07"/>
+                                    </body>
+                                  </body>
+                                </body>
+                              </body>
+                            </body>
+                          </frame>
+                        </frame>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="gripper/base" body2="gripper/left_driver"/>
+    <exclude body1="gripper/base" body2="gripper/right_driver"/>
+    <exclude body1="gripper/base" body2="gripper/left_spring_link"/>
+    <exclude body1="gripper/base" body2="gripper/right_spring_link"/>
+    <exclude body1="gripper/left_driver" body2="gripper/left_spring_link"/>
+    <exclude body1="gripper/right_driver" body2="gripper/right_spring_link"/>
+    <exclude body1="gripper/right_coupler" body2="gripper/right_follower"/>
+    <exclude body1="gripper/left_coupler" body2="gripper/left_follower"/>
+    <exclude body1="gripper/right_coupler" body2="gripper/right_spring_link"/>
+    <exclude body1="gripper/left_coupler" body2="gripper/left_spring_link"/>
+    <exclude body1="base_link" body2="tool0"/>
+    <exclude body1="base_link_inertia" body2="tool0"/>
+    <exclude body1="shoulder_link" body2="tool0"/>
+    <exclude body1="upper_arm_link" body2="tool0"/>
+    <exclude body1="forearm_link" body2="tool0"/>
+    <exclude body1="wrist_1_link" body2="tool0"/>
+    <exclude body1="tool0" body2="gripper/base_mount"/>
+    <exclude body1="tool0" body2="gripper/base"/>
+    <exclude body1="tool0" body2="gripper/right_driver"/>
+    <exclude body1="tool0" body2="gripper/right_coupler"/>
+    <exclude body1="tool0" body2="gripper/right_spring_link"/>
+    <exclude body1="tool0" body2="gripper/right_follower"/>
+    <exclude body1="tool0" body2="gripper/right_pad"/>
+    <exclude body1="tool0" body2="gripper/left_driver"/>
+    <exclude body1="tool0" body2="gripper/left_coupler"/>
+    <exclude body1="tool0" body2="gripper/left_spring_link"/>
+    <exclude body1="tool0" body2="gripper/left_follower"/>
+    <exclude body1="tool0" body2="gripper/left_pad"/>
+  </contact>
+
+  <tendon>
+    <fixed name="gripper/split" damping="4" springlength="0">
+      <joint joint="gripper/right_driver_joint" coef="-0.5"/>
+      <joint joint="gripper/left_driver_joint" coef="-0.5"/>
+    </fixed>
+  </tendon>
+
+  <equality>
+    <connect body1="gripper/right_follower" body2="gripper/right_coupler" anchor="0 0 0" solref="0.005" solimp="0.95 0.99"/>
+    <connect body1="gripper/left_follower" body2="gripper/left_coupler" anchor="0 0 0" solref="0.005" solimp="0.95 0.99"/>
+    <joint joint1="gripper/right_driver_joint" joint2="gripper/left_driver_joint" solref="0.005" solimp="0.95 0.99"/>
+    <joint joint1="gripper/right_follower_joint" joint2="gripper/right_spring_link_joint" polycoef="-0.0046 -1 0 0 0" solref="0.005" solimp="0.95 0.99"/>
+    <joint joint1="gripper/left_follower_joint" joint2="gripper/left_spring_link_joint" polycoef="-0.0046 -1 0 0 0" solref="0.005" solimp="0.95 0.99"/>
+  </equality>
+
+  <actuator>
+    <general name="shoulder_pan" joint="shoulder_pan_joint" ctrlrange="-6.28319 6.28319" forcelimited="true" forcerange="-330 330" biastype="affine" gainprm="2000" biasprm="0 -2000 -237"/>
+    <general name="shoulder_lift" joint="shoulder_lift_joint" ctrlrange="-6.28319 6.28319" forcelimited="true" forcerange="-330 330" biastype="affine" gainprm="2000" biasprm="0 -2000 -232"/>
+    <general name="elbow" joint="elbow_joint" ctrlrange="-2.79253 2.79253" forcelimited="true" forcerange="-150 150" biastype="affine" gainprm="2000" biasprm="0 -2000 -105"/>
+    <general name="wrist_1" joint="wrist_1_joint" ctrlrange="-6.28319 6.28319" forcelimited="true" forcerange="-54 54" biastype="affine" gainprm="500" biasprm="0 -500 -13"/>
+    <general name="wrist_2" joint="wrist_2_joint" ctrlrange="-6.28319 6.28319" forcelimited="true" forcerange="-54 54" biastype="affine" gainprm="500" biasprm="0 -500 -11"/>
+    <general name="wrist_3" joint="wrist_3_joint" ctrlrange="-6.28319 6.28319" forcelimited="true" forcerange="-54 54" biastype="affine" gainprm="500" biasprm="0 -500 -10"/>
+    <general name="gripper/fingers_actuator" class="gripper/2f140" tendon="gripper/split" ctrlrange="0 255" forcerange="-6.2 6.2" gainprm="3.13726" biasprm="0 -1000"/>
+  </actuator>
+
+  <keyframe>
+    <key name="gripper/ready"/>
+  </keyframe>
+</mujoco>
