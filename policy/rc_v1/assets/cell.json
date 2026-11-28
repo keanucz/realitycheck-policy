@@ -1,0 +1,510 @@
+{
+ "gripper": {
+  "grip_open_q": 0.0,
+  "grip_closed_q": -0.8,
+  "grip_open_ctrl": 0.0,
+  "grip_closed_ctrl": 255.0,
+  "actuator": 6,
+  "qadr": 6
+ },
+ "arm_ctrl_range": [
+  [
+   -6.28319,
+   6.28319
+  ],
+  [
+   -6.28319,
+   6.28319
+  ],
+  [
+   -2.792526803190927,
+   2.792526803190927
+  ],
+  [
+   -6.28319,
+   6.28319
+  ],
+  [
+   -6.28319,
+   6.28319
+  ],
+  [
+   -6.28319,
+   6.28319
+  ]
+ ],
+ "source": "organisers' engine (contestant pack), exported by tools/export_kinematics.py",
+ "base_z": 0.187,
+ "home_q": [
+  -2.932028,
+  -1.278959,
+  -2.076159,
+  -1.365526,
+  1.570474,
+  0.615173307
+ ],
+ "gripperframe": "gripperframe",
+ "wrist_camera": "wrist",
+ "side_cameras": {
+  "left": {
+   "pos": [
+    1.0258,
+    0.3027,
+    0.1913
+   ],
+   "xyaxes": [
+    -0.57209,
+    0.82018,
+    -0.00376,
+    -0.09034,
+    -0.05846,
+    0.99419
+   ],
+   "fovy": 54.9
+  },
+  "right": {
+   "pos": [
+    1.1212,
+    -0.1976,
+    0.5601
+   ],
+   "xyaxes": [
+    0.43279,
+    0.90074,
+    -0.03695,
+    -0.59615,
+    0.3167,
+    0.73777
+   ],
+   "fovy": 54.9
+  }
+ },
+ "image_size": [
+  640,
+  360
+ ],
+ "fixture_nominal": {
+  "x": 0.594,
+  "y": 0.009,
+  "yaw": -1.5707963267948966
+ },
+ "block_top_z": 0.115,
+ "half_footprint": [
+  0.125,
+  0.115
+ ],
+ "seats_nominal_world": {
+  "tray": {
+   "seat_id": "tray",
+   "kind": "tray",
+   "xy": [
+    0.594,
+    0.08249999999999999
+   ],
+   "floor_z": 0.004,
+   "top_z": 0.022,
+   "diameter": 0.0,
+   "chamfer": 0.0,
+   "across_flats": 0.0,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.5465,
+    0.6415
+   ],
+   "y_range": [
+    -0.02850000000000001,
+    0.1935
+   ],
+   "intended_part": "",
+   "half": [
+    0.0475,
+    0.111
+   ]
+  },
+  "bore_m24": {
+   "seat_id": "bore_m24",
+   "kind": "hole_vertical",
+   "xy": [
+    0.6799999999999999,
+    0.0018000000000000039
+   ],
+   "floor_z": 0.04,
+   "top_z": 0.115,
+   "diameter": 0.028,
+   "chamfer": 0.008,
+   "across_flats": 0.0,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M24x70",
+   "half": [
+    0.0,
+    0.0
+   ]
+  },
+  "bore_m16": {
+   "seat_id": "bore_m16",
+   "kind": "hole_vertical",
+   "xy": [
+    0.5974999999999999,
+    0.0017999999999999989
+   ],
+   "floor_z": 0.06,
+   "top_z": 0.115,
+   "diameter": 0.02,
+   "chamfer": 0.008,
+   "across_flats": 0.0,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M16x50",
+   "half": [
+    0.0,
+    0.0
+   ]
+  },
+  "bore_m30": {
+   "seat_id": "bore_m30",
+   "kind": "hole_vertical",
+   "xy": [
+    0.5115,
+    0.0017999999999999937
+   ],
+   "floor_z": 0.01,
+   "top_z": 0.115,
+   "diameter": 0.035,
+   "chamfer": 0.008,
+   "across_flats": 0.0,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M30x100",
+   "half": [
+    0.0,
+    0.0
+   ]
+  },
+  "hex_m30": {
+   "seat_id": "hex_m30",
+   "kind": "hex_pocket",
+   "xy": [
+    0.6715,
+    -0.06835000000000001
+   ],
+   "floor_z": 0.10200000000000001,
+   "top_z": 0.115,
+   "diameter": 0.0,
+   "chamfer": 0.004,
+   "across_flats": 0.051000000000000004,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M30 nut",
+   "half": [
+    0.0,
+    0.0
+   ]
+  },
+  "hex_m36": {
+   "seat_id": "hex_m36",
+   "kind": "hex_pocket",
+   "xy": [
+    0.589,
+    -0.06835000000000001
+   ],
+   "floor_z": 0.1,
+   "top_z": 0.115,
+   "diameter": 0.0,
+   "chamfer": 0.004,
+   "across_flats": 0.06,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M36 nut",
+   "half": [
+    0.0,
+    0.0
+   ]
+  },
+  "hex_m24": {
+   "seat_id": "hex_m24",
+   "kind": "hex_pocket",
+   "xy": [
+    0.5115,
+    -0.06835000000000001
+   ],
+   "floor_z": 0.105,
+   "top_z": 0.115,
+   "diameter": 0.0,
+   "chamfer": 0.004,
+   "across_flats": 0.041,
+   "flat_normal_yaw": 0.0,
+   "x_range": [
+    0.0,
+    0.0
+   ],
+   "y_range": [
+    0.0,
+    0.0
+   ],
+   "intended_part": "M24 nut",
+   "half": [
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "parts": {
+  "bolt_m16x50": {
+   "shape": "bolt",
+   "diameter": 0.016,
+   "length": 0.05,
+   "head_height": 0.01,
+   "across_flats": 0.024,
+   "thickness": 0.0,
+   "hole": 0.0,
+   "outer_diameter": 0.0,
+   "com": [
+    0.006103485,
+    -3.493e-06,
+    2.608e-06
+   ],
+   "head_local_x": 0.025,
+   "tip_x": -0.030000000000000002
+  },
+  "bolt_m24x70": {
+   "shape": "bolt",
+   "diameter": 0.024,
+   "length": 0.07,
+   "head_height": 0.015,
+   "across_flats": 0.036000000000000004,
+   "thickness": 0.0,
+   "hole": 0.0,
+   "outer_diameter": 0.0,
+   "com": [
+    0.008941535,
+    -6.183e-06,
+    -1.32e-07
+   ],
+   "head_local_x": 0.035,
+   "tip_x": -0.0425
+  },
+  "bolt_m30x100": {
+   "shape": "bolt",
+   "diameter": 0.03,
+   "length": 0.1,
+   "head_height": 0.0187,
+   "across_flats": 0.046,
+   "thickness": 0.0,
+   "hole": 0.0,
+   "outer_diameter": 0.0,
+   "com": [
+    0.012174539,
+    -8.25e-06,
+    4.86e-07
+   ],
+   "head_local_x": 0.05,
+   "tip_x": -0.05935
+  },
+  "nut_m24": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.036000000000000004,
+   "thickness": 0.021500000000000002,
+   "hole": 0.024,
+   "outer_diameter": 0.0,
+   "com": [
+    4.52e-06,
+    -7.802e-06,
+    -7e-09
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "nut_m30": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.046,
+   "thickness": 0.0256,
+   "hole": 0.03,
+   "outer_diameter": 0.0,
+   "com": [
+    7.48e-07,
+    -4.72e-07,
+    -1.7e-08
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "nut_m36": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.055,
+   "thickness": 0.031,
+   "hole": 0.036000000000000004,
+   "outer_diameter": 0.0,
+   "com": [
+    -1.6492e-05,
+    -1.6471e-05,
+    -2.7e-08
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "washer_m33": {
+   "shape": "washer",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.0,
+   "thickness": 0.005,
+   "hole": 0.034,
+   "outer_diameter": 0.06,
+   "com": [
+    -0.0,
+    0.0,
+    0.0
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "nut_m12": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.018000000000000002,
+   "thickness": 0.0108,
+   "hole": 0.012,
+   "outer_diameter": 0.0,
+   "com": [
+    2.567e-06,
+    -4.339e-06,
+    -1.2e-08
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "nut_m16": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.024,
+   "thickness": 0.0148,
+   "hole": 0.016,
+   "outer_diameter": 0.0,
+   "com": [
+    -3.188e-06,
+    1.038e-06,
+    0.0
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "nut_m20": {
+   "shape": "nut",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.03,
+   "thickness": 0.018000000000000002,
+   "hole": 0.02,
+   "outer_diameter": 0.0,
+   "com": [
+    3.5e-06,
+    -4.825e-06,
+    -4e-09
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "washer_m12": {
+   "shape": "washer",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.0,
+   "thickness": 0.0025,
+   "hole": 0.013000000000000001,
+   "outer_diameter": 0.024,
+   "com": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "washer_m16": {
+   "shape": "washer",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.0,
+   "thickness": 0.003,
+   "hole": 0.017,
+   "outer_diameter": 0.03,
+   "com": [
+    -0.0,
+    -0.0,
+    0.0
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  },
+  "washer_m20": {
+   "shape": "washer",
+   "diameter": 0.0,
+   "length": 0.0,
+   "head_height": 0.0,
+   "across_flats": 0.0,
+   "thickness": 0.003,
+   "hole": 0.021,
+   "outer_diameter": 0.037,
+   "com": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "head_local_x": 0.0,
+   "tip_x": -0.0
+  }
+ }
+}
