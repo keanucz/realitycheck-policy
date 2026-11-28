@@ -31,6 +31,8 @@ TABLE_CLEARANCE = 0.003
 HOVER_Z = 0.16
 RELEASE_Z = 0.07
 RELEASE_OPENING = 0.4
+RELEASE_MARGIN = 0.15            # the tray release opens at least this far past the held opening (a 60 mm washer
+                                 # is held at ~0.43: opening to 0.4 kept it in the hand until the final wait stage)
 STALL_RELEASE = 0.03             # lowering that ends this close to its target lets go anyway
 
 
@@ -172,11 +174,13 @@ def pick_stages(kin: Kinematics, q, pinch_xy, axis_xy) -> list[Stage]:
             Stage("lift", at(pinch_xy, HOVER_Z), rot, 0.0, 90, "reached")]
 
 
-def place_in_tray_stages(kin: Kinematics, q, grasp_rot: np.ndarray, tray_xy, tray_axis_xy) -> list[Stage]:
+def place_in_tray_stages(kin: Kinematics, q, grasp_rot: np.ndarray, tray_xy, tray_axis_xy,
+                         held_opening: float | None = None) -> list[Stage]:
     kin.set_joints(q)
     rot = tool_rotation(tray_axis_xy, grasp_rot)
+    release = RELEASE_OPENING if held_opening is None else min(1.0, max(RELEASE_OPENING, held_opening + RELEASE_MARGIN))
     return [Stage("carry", at(tray_xy, HOVER_Z), rot, 0.0, 220, "reached"),
             Stage("lower", at(tray_xy, RELEASE_Z), rot, 0.0, 90, "reached"),
-            Stage("release", at(tray_xy, RELEASE_Z), rot, RELEASE_OPENING, 120, "still"),
-            Stage("retreat", at(tray_xy, HOVER_Z), rot, RELEASE_OPENING, 80, "count"),
+            Stage("release", at(tray_xy, RELEASE_Z), rot, release, 120, "still"),
+            Stage("retreat", at(tray_xy, HOVER_Z), rot, release, 80, "count"),
             Stage("wait", at(tray_xy, HOVER_Z), rot, 1.0, 80, "count")]

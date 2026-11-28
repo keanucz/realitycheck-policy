@@ -31,6 +31,9 @@ CLASSICAL_SAME_PART = 0.03   # metres: a network and a classical estimate this c
 SILHOUETTE_POSE_MIN_CONF = 0.30   # the fit's confidence needed before its pose replaces the mask rule
 SILHOUETTE_WRIST_MIN_CONF = 0.60  # ... and for the wrist view to be preferred over the right view
 SILHOUETTE_SAME_VIEW_PX = 4.0     # pixels: the fitted bolt's middle must fall this close to the network's mask
+# P3: a detection that sits on a seat of the fixture block is a part already placed, not a candidate for a pick.
+SEATED_NEAR_SEAT = 0.025          # metres from a seat mouth's centre, with the detection cast onto the block's top
+SEATED_ABOVE_TOP = 0.005          # metres above the top: where the middle of a seated part's visible pixels is
 SILHOUETTE_OTHER_VIEW_PX = 12.0   # ... when the fit comes from another camera (side calibration is about 5 mm)
 
 
@@ -480,6 +483,37 @@ class Perception:
             return np.asarray(head, float), np.asarray(tip, float)
         head_z, tip_z = drawing.lying_heights
         return np.asarray(bs.cut(cam, head_px, head_z), float), np.asarray(bs.cut(cam, tip_px, tip_z), float)
+
+    # ------------------------------------------------------------------ P3: parts already seated on the fixture
+    def seated_on(self, est: "PartEstimate", img: np.ndarray, cam: Camera, fixture) -> str | None:
+        """P3. The seat (bore or hex pocket) a network detection already sits on, else None. Both must hold:
+        at least half of its pixels lie inside the cyan block's outline (the classical detector's own rule
+        for "a part already seated on the block"), and its middle, cast onto the block's top, is at a seat
+        mouth. A part on the table, or a bolt leaning on the block's side, passes neither test."""
+        import cv2
+        from . import fallback_detect as fd
+        if fixture is None or est.mask is None:
+            return None
+        ys, xs = np.nonzero(est.mask)
+        if len(xs) == 0:
+            return None
+        hsv = cv2.cvtColor(np.ascontiguousarray(img[..., ::-1]), cv2.COLOR_BGR2HSV)
+        outline = fd.fixture_outline(hsv, cam, fixture)
+        if outline is None or not np.all(np.isfinite(outline)):
+            return None
+        block = np.zeros(est.mask.shape, np.uint8)
+        cv2.fillConvexPoly(block, np.round(outline).astype(np.int32), 1)
+        if float((block[ys, xs] > 0).mean()) < fd.ON_FIXTURE_FRACTION:
+            return None
+        middle = np.array([xs.mean(), ys.mean()])
+        for name in CELL["seats_nominal_world"]:
+            if not name.startswith(("bore_", "hex_")):
+                continue
+            seat = fixture_to_world(keypoint_local3(name), *fixture)
+            at_top = cam.to_plane(middle, float(seat[2]) + SEATED_ABOVE_TOP)
+            if at_top is not None and np.linalg.norm(at_top[:2] - seat[:2]) <= SEATED_NEAR_SEAT:
+                return name
+        return None
 
     def _classical_estimate(self, p, cam_name: str, cam: Camera):
         ys, xs = np.nonzero(p.mask)
