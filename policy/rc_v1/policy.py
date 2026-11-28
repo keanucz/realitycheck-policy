@@ -692,7 +692,7 @@ class NataliePolicyV1(Policy):
                 st.mover.load(pick_stages(self.kin, q, *self._pinch(goal, st.target))[:1])
             st.phase = "approach"
 
-        if st.phase in ("ring_search", "ring_top"):
+        if st.phase in ("ring_search", "ring_top", "ring_washer_relook"):
             return rl.step(self, st, obs, q, opening)
 
         if st.phase == "nut_relook":

@@ -296,6 +296,36 @@ def step(pol, st, obs, q, opening):
         return pol._out(a)
     from .perception import decode_jpeg
     image, cam, ring, goal = decode_jpeg(obs["images"]["wrist"]), pol.kin.wrist_camera(q), st.ring, st.goals[st.gi]
+    if st.phase == "ring_washer_relook":
+        from . import fallback_detect as fd
+        previous = np.array(st.target.xy, dtype=float)
+        bgr = np.ascontiguousarray(image[..., ::-1])
+        size = st.target.part_id.split("_")[1]
+        # Fit only a flat washer with the requested outside diameter and a visible hole.
+        # A closer wrist view also covers washers shifted by the missed grasp.
+        matches = []
+        for blob in fd.find_blobs(bgr, cam, st.fixture):
+            if blob.truncated or blob.ring < fd.HOLE_MIN_WASHER:
+                continue
+            hyps = [h for h in fd._round_hypotheses(cam, blob) if h["kind"] == "washer" and h["size"] == size]
+            if not hyps:
+                continue
+            fit = fd.best_pose(cam, blob, hyps, "washer", size, st.fixture)
+            if fit.get("points") is None or fit["iou"] < 0.76:
+                continue
+            xy = np.asarray(fit["points"]["centre"], float)[:2]
+            gap = np.linalg.norm(xy - previous)
+            if gap <= 0.13:
+                matches.append((float(fit["iou"]) - gap, xy))
+        if matches:
+            st.target.xy = max(matches, key=lambda match: match[0])[1]
+            st.notes.append(f"goal {st.gi}: washer reacquired from overhead, moved {np.linalg.norm(st.target.xy - previous)*1000:.0f} mm")
+        else:
+            st.notes.append(f"goal {st.gi}: overhead view found no matching washer")
+        goal["ring_axis"] = grasp_axis(st.target.xy, st.fixture)
+        st.mover.load(pick_stages(pol.kin, q, *pinch(st.target, goal["ring_axis"]))[:1])
+        st.phase = "approach"
+        return pol._act(st, obs)
     if st.phase == "ring_search":
         ring["search"] += 1
         if st.target is None:
@@ -346,8 +376,12 @@ def after_pick(pol, st, q, opening):
         if st.ring["retry"] < 1:
             st.ring["retry"] += 1
             st.notes.append(f"goal {st.gi}: washer not in the hand, looking and picking once more")
-            st.mover.load(pick_stages(pol.kin, q, *pinch(st.target, st.goals[st.gi]["ring_axis"]))[:1])
-            st.phase = "approach"
+            rot = _down(pol, q)
+            over = look_target(pol.kin, q, rot, np.r_[st.target.xy, 0.003], 0.29, 155.)
+            over[0] = min(over[0], REACH_X)
+            st.mover.load([Stage("washer-relook", over, rot, 1., 160, "reached"),
+                           Stage("washer-relook-still", over, rot, 1., 4, "count")])
+            st.phase = "ring_washer_relook"
             return None
         st.notes.append(f"goal {st.gi}: washer not in the hand after the second pick, skipping")
         pol._next_goal(st)
