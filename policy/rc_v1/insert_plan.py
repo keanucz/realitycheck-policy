@@ -20,6 +20,15 @@ UP = np.array([0., 0., 1.])
 CLOSING = np.array([0., 1., 0.])
 TURN_HEADINGS = (0, 20, -20, 40, -40, 65, -65, 90, -90, 120, -120, 150, -150, 180)
 TURN_WAYPOINTS = 12
+SEAT_CAGE = .045          # opening added to the held one: frees the shank, the head still cannot pass the pads
+SEAT_CAGE_STEPS = 8
+SEAT_SEARCH = .0025       # cross search at the bore mouth, metres each way
+SEAT_SEARCH_STEPS = 4
+SEAT_PROBE = .003         # gripped cross search when a large bolt's descent stalls above its depth
+TAP_HOVER = .030          # closed pads start this far above a seated head
+TAP_STEP = .006           # and come down this far per stage
+TAP_STEPS = 3
+TAP_BLOCKED = 2           # stages without progress before the tap gives up (bounds the push)
 
 
 @dataclass(frozen=True)
@@ -144,6 +153,107 @@ class _Path:
                 cost = np.max(np.abs(span)) + .35 * np.linalg.norm(span) + .004 * abs(degrees)
                 trials.append((cost, end, rotation))
         return min(trials, key=lambda trial: trial[0])[1:] if trials else None
+
+
+def _seat_stages(opening, rotation, caging, searching):
+    """Final seating shared by both plans, between the gripped insertion and the release.
+
+    Only where `caging(log)` is true (the descent stalled above its depth, or a leaning pick): the pads open a
+    few millimetres into a cage, so a shank the grip held cocked or shallow hangs free, lines up on the bore
+    and slides down until its head rests on the pads, and the release only drops it the last bit. Where
+    `searching(log)` is also true the cage walks a small cross so a tip resting on the chamfer or the rim
+    finds the hole. Nothing here pushes down: the hand stays at the height the insertion reached. A clean
+    insertion spends no steps here.
+    """
+    cage = min(opening + SEAT_CAGE, 1.)
+    anchor = {}
+
+    def hold(kin, q, log):
+        if "xyz" not in anchor:
+            kin.set_joints(q)
+            anchor["xyz"] = kin.grip_point(cage)      # the hand stays where the insertion left it
+            anchor["cage"] = bool(caging(log))
+            if not anchor["cage"]:
+                stages[0].limit = 0
+        return anchor["xyz"]
+
+    stages = [Stage("seat-cage", hold, rotation, cage, SEAT_CAGE_STEPS, "count")]
+    offsets = [(1., 0.), (-1., 0.), (0., 1.), (0., -1.), (0., 0.)]
+
+    def search(index):
+        def target(kin, q, log):
+            if index == 0:
+                anchor["search"] = anchor["cage"] and bool(searching(log))
+            if not anchor["search"]:
+                stages[1 + index].limit = 0            # nothing stalled: skip the search at no cost in steps
+            return hold(kin, q, log) + SEAT_SEARCH * np.r_[offsets[index], 0.]
+        return target
+
+    stages += [Stage(f"seat-search-{i + 1}", search(i), rotation, cage, SEAT_SEARCH_STEPS, "count")
+               for i in range(len(offsets))]
+    return stages
+
+
+def _head_sink(bolt, raised):
+    """How far the hex head sinks into the bore's chamfer (none on a washer)."""
+    if raised:
+        return 0.
+    dims = CELL["seats_nominal_world"]["bore_m16" if bolt.length <= .05 else "bore_m24" if bolt.length < .08 else "bore_m30"]
+    return float(np.clip(.5 * dims["diameter"] + dims["chamfer"] - bolt.across_flats / np.sqrt(3.), 0., dims["chamfer"]))
+
+
+def _tap_stages(seat, head_top, pad_size, release_opening, tapping):
+    """After the release and the finger clearance: closed pads come down on the head, on the bore's axis.
+
+    They stop 1 mm above where a seated head's top is, so a seated bolt is not touched and a bolt left proud
+    and cocked is pressed home. The descent is in short steps and gives up after TAP_BLOCKED stages without
+    progress, which bounds the push. When `tapping()` is false every stage ends at once (no steps spent).
+    """
+    stages = []
+    memo = {}
+
+    def rise(kin, q, log):
+        kin.set_joints(q)
+        memo["low"] = head_top + np.abs(kin.rotation()[2]) @ pad_size + .001
+        memo["blocked"] = 0
+        if not tapping():
+            for stage in stages:
+                stage.limit = 0
+        here = kin.grip_point(release_opening)
+        return np.r_[here[:2], max(here[2], memo["low"] + TAP_HOVER)]
+
+    def over(kin, q, log):
+        return np.r_[seat[:2], memo["low"] + TAP_HOVER]
+
+    def press(index):
+        def target(kin, q, log):
+            kin.set_joints(q)
+            z = kin.grip_point(0.)[2]
+            if index and memo["z"] - z < .001:
+                memo["blocked"] += 1
+            elif index:
+                memo["blocked"] = 0
+            memo["z"] = z
+            if z <= memo["low"] + .0015 or memo["blocked"] >= TAP_BLOCKED:
+                for stage in stages[2 + index:-1]:
+                    stage.limit = 0                    # seated, or pushed long enough: go up
+                return np.r_[seat[:2], z]
+            return np.r_[seat[:2], max(memo["low"], z - TAP_STEP)]
+        return target
+
+    def up(kin, q, log):
+        kin.set_joints(q)
+        return kin.grip_point(0.) + .030 * UP
+
+    def rotation(kin, q, log):
+        kin.set_joints(q)
+        return kin.rotation()
+
+    stages += [Stage("tap-rise", rise, rotation, release_opening, 10, "count"),
+               Stage("tap-over", over, rotation, 0., 20, "count")]
+    stages += [Stage(f"tap-{i + 1}", press(i), rotation, 0., TAP_STEPS, "count") for i in range(8)]
+    stages += [Stage("tap-up", up, rotation, 0., 6, "count")]
+    return stages
 
 
 def plan_insert_bolt(kin, q, part, seat, fixture) -> list[Stage]:
@@ -295,6 +405,25 @@ def plan_insert_bolt(kin, q, part, seat, fixture) -> list[Stage]:
     def insert_target(kin, q, log):
         return state["centre"] - state["depth"] * UP
 
+    def settle_target(kin, q, log):
+        # A stalled descent holds where it stopped instead of pressing on the rim for the settle.
+        state["stalled"] = bool(log) and log[-1].get("end") != "reached"
+        if state["stalled"]:
+            kin.set_joints(q)
+            return kin.grip_point(opening)
+        return insert_target(kin, q, log)
+
+    raised = float(seat[2]) > CELL["block_top_z"] + .001
+
+    def searching(log=()):
+        # The settle that ends well short of its target was blocked too (the descent itself ends within 4 mm).
+        short = bool(log) and (log[-1].get("mm_to_go") or 0.) > 2.5
+        state["stalled"] = state.get("stalled", False) or short
+        return state["stalled"] or leaning
+
+    def tapping():
+        return state.get("stalled", False) or leaning or raised
+
     def release_target(kin, q, log):
         kin.set_joints(q)
         return kin.grip_point(opening)
@@ -316,10 +445,13 @@ def plan_insert_bolt(kin, q, part, seat, fixture) -> list[Stage]:
         Stage("held-look", line_up, final_rotation, 0., 90, "reached"),
         Stage("bore-approach", final_target(.007), final_rotation, 0., 80, "reached"),
         Stage("bore-align", final_target(.007), final_rotation, 0., 12, "count"),
-        Stage("insert", insert_target, final_rotation, 0., 60, "reached"),
-        Stage("insert-settle", insert_target, final_rotation, 0., 13, "count"),
+        Stage("insert", insert_target, final_rotation, 0., 60, "reached", True),
+        Stage("insert-settle", settle_target, final_rotation, 0., 13, "count"),
+        *_seat_stages(opening, final_rotation, searching, searching),
         Stage("release", release_target, final_rotation, bolt.release_opening, 25, "count"),
         Stage("clear-fingers", clear_fingers, final_rotation, bolt.release_opening, 70, "reached"),
+        *_tap_stages(seat, float(seat[2]) + bolt.head_height - _head_sink(bolt, raised), pad_size,
+                     bolt.release_opening, tapping),
         Stage("retreat", retreat, final_rotation, bolt.release_opening, 85, "reached"),
         Stage("settle", lambda kin, q, log: kin.grip_point(bolt.release_opening),
               final_rotation, bolt.release_opening, 12, "count"),
@@ -656,15 +788,53 @@ def _plan_large_bolt(kin, q, part, seat, fixture, bolt):
     def approach(kin, q, log):
         return state["mouth"] + .004 * UP
 
+    probes = ((1., 0.), (-1., 0.), (0., 1.), (0., -1.))
+
     def lower(kin, q, log):
+        state["insert_i"] = state.get("insert_i", -1) + 1
+        if state["insert_i"] >= 10 and not state.get("rounds"):
+            inserts[state["insert_i"]].limit = 0       # the extra stages are for a search only
         here, _ = path.pose(q, opening)
         goal = state["mouth"].copy()
+        bottom = goal[2] - state["depth"]
+        probe = state.get("probe")
+        order = state.setdefault("order", [0, 1, 2, 3])
+        if probe is not None:
+            # A stall above the depth is a tip on the chamfer or the rim: try 3 mm each way under a light
+            # press and carry on down from the first side that lets the bolt sink (that side first next time).
+            tried = probe["tried"]
+            if here[2] < probe["z"] - .002:
+                side = order[tried - 1]
+                state["order"] = [side] + [i for i in order if i != side]
+                state["mouth"][:2] = probe["xy"] + SEAT_PROBE * np.asarray(probes[side])
+                state["probe"] = probe = None
+                state["lower_start"] = None
+                goal = state["mouth"].copy()
+            elif tried < len(probes):
+                probe["tried"] = tried + 1
+                return np.r_[probe["xy"] + SEAT_PROBE * np.asarray(probes[order[tried]]), here[2] - .004]
+            else:
+                state["mouth"][:2] = probe["xy"]
+                state["probe"] = None
+                state["frozen"] = True
+                goal = state["mouth"].copy()
         previous = state.get("lower_start")
-        stalled = previous is not None and previous - here[2] < .0015
-        target_z = here[2] if stalled else max(goal[2] - state["depth"], here[2] - .009)
+        stalled = state.get("frozen", False) or (previous is not None and previous - here[2] < .0015)
         state["lower_start"] = here[2]
-        goal[2] = target_z
+        state["stalled"] = stalled and here[2] - bottom > .005
+        if state["stalled"] and not state.get("frozen") and state.get("rounds", 0) < 4:
+            state["rounds"] = state.get("rounds", 0) + 1
+            state["probe"] = {"xy": here[:2].copy(), "z": float(here[2]), "tried": 1}
+            return np.r_[here[:2] + SEAT_PROBE * np.asarray(probes[state["order"][0]]), here[2] - .004]
+        hold = stalled or here[2] - bottom < .002
+        if hold:
+            for stage in inserts[state["insert_i"]:]:
+                stage.limit = 0                        # at depth, or stopped for good: release now, not after idle stages
+        goal[2] = here[2] if hold else max(bottom, here[2] - .009)
         return goal
+
+    def tapping():
+        return bool(state.get("rounds")) or leaning or state["depth"] < requested_depth - .010
 
     release_opening = .80
 
@@ -685,9 +855,12 @@ def _plan_large_bolt(kin, q, part, seat, fixture, bolt):
     stages += [Stage("held-look", line_up, final_rot, 0., 90, "reached"),
                Stage("bore-approach", approach, final_rot, 0., 85, "reached"),
                Stage("bore-align", approach, final_rot, 0., 12, "count")]
-    stages += [Stage(f"insert-{i + 1}", lower, final_rot, 0., 8, "count") for i in range(10)]
+    inserts = [Stage(f"insert-{i + 1}", lower, final_rot, 0., 8, "count") for i in range(16)]
+    stages += inserts
+    stages += _seat_stages(opening, final_rot, lambda log: tapping(), lambda log: False)
     stages += [Stage("release", release, final_rot, release_opening, 24, "count"),
                Stage("clear-fingers", clear_fingers, final_rot, release_opening, 85, "reached")]
+    stages += _tap_stages(seat, float(seat[2]) + bolt.head_height - sink, pad, release_opening, tapping)
     if bolt.length < .08:
         stages += _return_after_m24(path, release_opening, fixture)
     return stages

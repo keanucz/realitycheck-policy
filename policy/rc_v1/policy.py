@@ -29,6 +29,7 @@ from . import hidden_ring as hr
 from . import hidden_stack as hk
 from . import hidden_stand as hs
 from . import insert_plan as ip
+from . import lay_flat as lf
 from . import ring_look as rl
 from .fixture import (LARGE_NUTS, bolt_insert_stages, bolt_pinch, nut_approach_stages, nut_grasp_axis,
                       nut_lay_flat_stages, nut_pick_stages, nut_place_stages, seat_for,
@@ -126,6 +127,16 @@ STAND_PLAIN = os.environ.get("RC_STAND_PLAIN", "0") == "1"
 PICTURE_PICK_RADIUS = 0.06   # metres: among several candidates, the one this close to where the pictures saw the part move from
 
 
+# Lay-flat regrasp (lay_flat.py, ported from natalie/lean-regrasp d07a21f): a leaning or standing bolt that the
+# direct plan cannot handle is first laid flat on a clear table spot, then looked at again and planned lying.
+# Once per goal. Used where the stand-in-tray plan declines (leaning bolts), where the insertion plan declines a
+# leaning or standing bolt (the standing M16), and BEFORE the leaning insertion plan for the sizes listed in
+# RC_LAY_FLAT_LEAN_INSERT (millimetres, default "16": no leaning M16 insertion completed on the 136 starts;
+# the leaning M24 and the large-bolt M30 plans do complete and stay direct). RC_LAY_FLAT=0 turns it all off.
+LAY_FLAT = os.environ.get("RC_LAY_FLAT", "1") != "0"
+LAY_FLAT_LEAN_INSERT = tuple(f"bolt_m{v.strip()}x" for v in os.environ.get("RC_LAY_FLAT_LEAN_INSERT", "16").split(",") if v.strip())
+
+
 def weights_dir() -> Path:
     return Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
 
@@ -174,6 +185,13 @@ def plain_stand(parsed: list[dict]) -> bool:
     return (STAND_PLAIN and len(parsed) == 1 and parsed[0].get("shape") == "bolt" and parsed[0].get("pose") == "standing"
             and parsed[0].get("seat") == "tray" and not parsed[0].get("on") and not parsed[0].get("size")
             and not parsed[0].get("near"))
+
+
+def stand_family(parsed: list[dict]) -> bool:
+    """The stand family (router.family "stand"): exactly one goal, a bolt standing on its head in the tray.
+    Lay-flat regrasp is gated to it: on pairs, fixture and the rest it cost completions and force."""
+    return (len(parsed) == 1 and parsed[0].get("shape") == "bolt" and parsed[0].get("pose") == "standing"
+            and parsed[0].get("seat") == "tray" and not parsed[0].get("on"))
 
 
 def _fits(word: dict, picture: dict) -> bool:
@@ -233,6 +251,9 @@ class EpisodeState:
         self.q_cmd = None  # the engine's commanded target: HOME + every delta we have sent
         self.done_goals: list[str] = []
         self.goal_reading: list = []   # goal_reader's goals for this episode (read once, at the first step)
+        self.laid: set[int] = set()   # goals whose bolt was laid flat once (lay-flat regrasp: never twice)
+        self.relook = False           # the plan running is a lay-flat: when it ends, look again for the same goal
+        self.stand_family = False     # the instruction is the stand family (lay-flat is allowed only then)
 
 
 class NataliePolicyV1(Policy):
@@ -469,6 +490,7 @@ class NataliePolicyV1(Policy):
         if st.phase == "plan":
             st.goals = [g for g in parse_goals(obs.get("instruction", "")) if supported(g)]
             st.plain_stand = plain_stand(st.goals)
+            st.stand_family = stand_family(parse_goals(obs.get("instruction", "")))
             if GOAL_IMAGES and not st.plain_stand:
                 st.goals = self._goals_from_pictures(st, obs, q, st.goals)
             st.notes.append(f"goals: {[(g['shape'], g['size'], g['near'], g['seat']) for g in st.goals]}")
@@ -598,6 +620,8 @@ class NataliePolicyV1(Policy):
                         stages = hk.plan_bolt_through_washer(self.kin, q, tgt, seat, st.fixture)
                         what = f"bolt-through-washer into {seat_name}"
                 except (ValueError, KeyError, TypeError) as exc:
+                    if goal.get("pose") == "standing" and self._lay_flat(st, q, tgt, views, cams, f"plan declined ({exc})"):
+                        return self._act(st, obs)
                     st.notes.append(f"goal {st.gi}: plan declined ({exc}), skipping")
                     self._next_goal(st)
                     return self._hold()
@@ -621,8 +645,13 @@ class NataliePolicyV1(Policy):
                     if seat_name is None or (tgt.pose == bs.LYING and not tgt.head_known and tgt.head_xyz is None):
                         raise ValueError("no matching bore or no head direction")
                     seat = fixture_to_world(keypoint_local3(seat_name), *st.fixture)
+                    if (tgt.pose == bs.LEANING and tgt.part_id.startswith(LAY_FLAT_LEAN_INSERT)
+                            and self._lay_flat(st, q, tgt, views, cams, "leaning insertion not attempted directly")):
+                        return self._act(st, obs)
                     stages = ip.plan_insert_bolt(self.kin, q, tgt, seat, st.fixture)
                 except ValueError as exc:
+                    if seat_name is not None and self._lay_flat(st, q, tgt, views, cams, f"insertion declined ({exc})"):
+                        return self._act(st, obs)
                     st.notes.append(f"goal {st.gi}: insertion declined ({exc}), skipping")
                     self._next_goal(st)
                     return self._hold()
@@ -792,11 +821,52 @@ class NataliePolicyV1(Policy):
             a = st.mover.action(q, opening, st.q_cmd)
             if a is not None:
                 return self._out(a)
+            if st.relook:   # lay-flat regrasp done: back to the look pose, look again for the same goal
+                st.relook = False
+                st.mover.load([Stage("home", self.home_point, self.home_rot, 1.0, 220, "reached")])
+                st.phase = "go_look"
+                return self._act(st, obs)
             st.done_goals.append(st.target.part_id)
             self._next_goal(st)
             if st.phase == "go_look":
                 return self._act(st, obs)
         return self._hold()
+
+    def _lay_flat(self, st: EpisodeState, q, tgt, views, cams, why: str) -> bool:
+        """Lay-flat regrasp: load the plan that lays the leaning/standing bolt `tgt` flat, to look again for the
+        same goal afterwards. False (nothing loaded) when it is off, not such a bolt, already used for this goal,
+        or lay_flat declines."""
+        if not LAY_FLAT or getattr(tgt, "pose", None) not in (bs.LEANING, bs.STANDING) or st.gi in st.laid:
+            return False
+        if not getattr(st, "stand_family", False):   # stand family only (owner's decision): off for everything else
+            return False
+        st.laid.add(st.gi)
+        try:
+            stages, spot = lf.plan_lay_flat(self.kin, q, tgt, st.fixture, self._others(views, cams, tgt))
+        except Exception as exc:   # ValueError declines; anything else must not cost the episode either
+            st.notes.append(f"goal {st.gi}: {why}; lay-flat declined ({type(exc).__name__}: {exc})")
+            return False
+        st.target, st.relook = tgt, True
+        st.mover.load(stages)
+        st.notes.append(f"goal {st.gi}: lay-flat (stand family): {why}; laying the {tgt.pose} {tgt.part_id} flat at "
+                        f"({spot[0]:.2f}, {spot[1]:.2f}) to re-look")
+        st.phase = "place"
+        return True
+
+    def _others(self, views, cams, target) -> list[np.ndarray]:
+        """World xy of every part seen except `target` (lay-flat regrasp keeps its spot clear of them)."""
+        near = [np.asarray(target.xy, float)[:2]] + [np.asarray(p, float)[:2] for p in
+                                                     (getattr(target, "head_xyz", None), getattr(target, "tip_xyz", None))
+                                                     if p is not None]
+        out = []
+        for cam_name, img in views.items():
+            if cam_name not in cams:
+                continue
+            for inst in self.perc.detect_parts(img, cam_name):
+                loc = self.perc.locate(inst, cams[cam_name])
+                if loc is not None and min(np.linalg.norm(loc[0] - n) for n in near) > 0.06:
+                    out.append(np.asarray(loc[0], float))
+        return out
 
     def _silhouette_posed(self, st: EpisodeState, part, views, cams):
         """Pose fix (P1): the bolt with pose, head and tip from the classical silhouette fit of the same bolt,
