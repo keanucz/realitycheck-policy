@@ -37,24 +37,10 @@ Weights (RC_WEIGHTS_DIR, /weights when judged):
   lean_stack/{m36_pose.pt, m30_pose.pt, stack_pose.npz, stack_goal.npz, face_scan.npz}   lean_stack
 VisionIKPolicyV3 uses the same 14-class YOLO11s-seg as rc_v1/part_seg.pt (sha256 891b8b1b), so it shares
 rc_v1's loaded model instead of a second copy.
-
-Specialist fallback (integration A). A specialist gets an episode only on positive evidence, and rc_v1 (which
-has the goal reader) gets everything unclear:
-  words     specialist_evidence(): the instruction must name the specialist's task and nothing else (no third
-            part, no other seat, no negation, no pose that belongs to another family).
-  step 0    RouterPolicy._decline(), before the specialist is called and so before the arm has moved: the arm
-            is at home, the views the specialist reads are present, its own precondition holds (ring_act:
-            is_ring; lean_stack: its _stack_size bore check, words or goal view, 24 or 30), and rc_v1's goal
-            reader, when it reads the goal pictures at all, sees the same task. Otherwise the episode is rc_v1's
-            from that same step, noted "route: <specialist> declined (<why>) -> rc_v1".
-  later     a specialist that raises or returns no usable action: at step 0 rc_v1 starts at once; after the
-            arm has moved the router first opens the hand, lifts and returns to the home look pose (rc_v1
-            reads the goal pictures only from there), then rc_v1 plans as at a first step.
 """
 from __future__ import annotations
 
 import os
-import re
 import time
 from typing import Any, Callable
 
@@ -65,25 +51,15 @@ try:
 except ImportError:  # pragma: no cover
     Policy = object
 
-from .rc_v1 import goal_reader as gr
-from .rc_v1 import policy as rc_policy
 from .rc_v1.geometry import CELL
 from .rc_v1.instructions import parse_goals
-from .rc_v1.perception import decode_jpeg
-from .rc_v1.policy import EpisodeState, NataliePolicyV1, supported
-from .rc_v1.strategy import J1_RANGE, J3_RANGE, Mover, Stage
+from .rc_v1.policy import EpisodeState, NataliePolicyV1
+from .rc_v1.strategy import J1_RANGE, J3_RANGE, Mover
 
 HOME_Q = np.asarray(CELL["home_q"], float)
 MAX_DELTA = 0.05
 CATCHUP_TOL = 0.002        # rad: a non-synced delegate is asked again once the command is this close to its own
 CATCHUP_MAX_STEPS = 60     # at most this many catch-up steps in a row (contact can keep the command short)
-HOME_TOL = 0.02            # rad: the arm counts as at home (where the goal pictures were taken) within this
-RETURN_LIFT_Z = 0.25       # metres: a hand-over after the arm has moved lifts the grip point this high first
-VIEWS = ("left", "right", "wrist")
-# The goal pictures can take an episode away from a specialist: when rc_v1's goal reader reads them and they show
-# another task than the words, rc_v1 gets the episode (and follows the pictures). Pictures that are not read at
-# all leave the words' route in place. RC_ROUTER_PICTURE_VETO=0 turns the picture check off (words only).
-PICTURE_VETO = os.environ.get("RC_ROUTER_PICTURE_VETO", "1") == "1"
 
 # family -> owners in order of preference: the first one that loaded and accepts the instruction gets the
 # episode; rc_v1 always accepts (and takes anything no listed owner could). Chosen from measured mean points
@@ -105,69 +81,6 @@ def family(instruction: str) -> str:
         goals = parse_goals(instruction or "")
     except Exception:
         return "other"
-    return family_of(goals)
-
-
-# Words that, in a ring or stack instruction, say the task is something else or more than the specialist does.
-_NEGATION = r"\b(?:not|never|avoid|don't|do not|dont|instead of|rather than|except|unless)\b"
-_SIDE_NOTE = r"\b(?:without|leaving|leave|keeping|keep|while|but)\b"       # what follows is about a decoy, not the task
-_RING_FOREIGN = (r"\b(?:nuts?|tray|bin|box|container|pockets?|sockets?|bores?|holes?|fixture|block|lying|"
-                 r"both|each|every|all|two|three|"
-                 r"remove|removed|off|away|under|beneath|beside|lean|against|table|floor|bench)\b")
-_STACK_FOREIGN = r"\b(?:nuts?|tray|bin|box|container|pockets?|standing|upright|stand|each|every|all)\b"
-
-
-def specialist_evidence(name: str, instruction: str) -> str | None:
-    """Why the words do NOT positively name this specialist's task (None: they do). Text only.
-
-    A specialist does one thing; an instruction that is its task plus anything else, or that the parser reads
-    as its task only by dropping words it did not understand, belongs to rc_v1 and its goal reader."""
-    text = " ".join((instruction or "").lower().split())
-    if not text:
-        return "empty instruction"
-    try:
-        goals = parse_goals(instruction)
-    except Exception as exc:
-        return f"parser failed ({type(exc).__name__})"
-    main = re.split(_SIDE_NOTE, text, maxsplit=1)[0]
-    if re.search(_NEGATION, text):
-        return "a negation in the words"
-    if name == "ring_act":
-        if not (len(goals) == 1 and goals[0]["shape"] == "washer" and goals[0].get("on") == "bolt"
-                and not goals[0].get("seat") and not goals[0].get("pose")):
-            return "not exactly one washer-onto-bolt goal"
-        m = re.search(_RING_FOREIGN, main)
-        if m:
-            return f"the words also name '{m.group(0)}'"
-        if len(re.findall(r"\b(?:washers?|rings?|spacers?)\b", main)) != 1:
-            return "not exactly one washer named"
-        if len(re.findall(r"\b(?:bolts?|screws?|fasteners?|studs?)\b", main)) != 1:
-            return "not exactly one bolt named"
-        sizes = set(re.findall(r"\bm\s*(\d{2})\b", main)) - {"33"}
-        if sizes - {"24", "30"} or len(sizes) > 1 or goals[0].get("on_mm") not in (None, 24, 30):
-            return f"bolt size outside the specialist's (M24, M30): {sorted(sizes)}"
-        return None
-    if name in ("lean_stack", "stack_goal", "stack_act"):
-        if not (len(goals) == 2 and goals[0]["shape"] == "washer" and goals[0].get("seat") == "hole"
-                and goals[1]["shape"] == "bolt" and goals[1].get("on") == "washer"
-                and goals[1].get("seat") in (None, "hole") and not any(g.get("pose") for g in goals)):
-            return "not washer-over-bore then bolt-through-washer"
-        m = re.search(_STACK_FOREIGN, main)
-        if m:
-            return f"the words also name '{m.group(0)}'"
-        if re.search(r"\b(?:bolts|screws|washers|rings|spacers|two|three)\b", main):
-            return "more parts named than one washer and one bolt"
-        named = {g.get(k) for g in goals for k in ("seat_mm", "size_mm")} - {None}
-        if goals[0].get("size_mm") == 33:      # "the M33 washer" is the washer's own size, not the bore's
-            named -= {33}
-        if len(named) > 1 or named - {24, 30}:
-            return f"sizes outside one of M24, M30: {sorted(named)}"
-        return None
-    return None
-
-
-def family_of(goals: list[dict]) -> str:
-    """The task family a list of goals (the parser's, or the goal reader's as parser goals) describes."""
     if not goals:
         return "other"
     if len(goals) == 1:
@@ -354,22 +267,6 @@ def load_stack_act(weights_root: str):
     return pol
 
 
-def usable_actions(out) -> list[dict]:
-    """The joint_delta steps in a delegate's answer. Raises ValueError when the answer is no usable action
-    (not a joint_delta or a non-empty action_chunk of them, wrong length, not finite): the router then hands
-    the episode to rc_v1 instead of sending holds for a specialist that is not acting."""
-    if not isinstance(out, dict) or out.get("type") not in ("joint_delta", "action_chunk"):
-        raise ValueError(f"no usable action ({type(out).__name__} {out.get('type') if isinstance(out, dict) else ''})")
-    acts = out.get("actions") if out["type"] == "action_chunk" else [out]
-    if not isinstance(acts, (list, tuple)) or not acts:
-        raise ValueError("no usable action (empty chunk)")
-    for a in acts:
-        values = np.asarray(a.get("values", ()) if isinstance(a, dict) else (), float)
-        if values.shape != (6,) or not np.all(np.isfinite(values)) or not np.isfinite(float(a.get("gripper", 1.0))):
-            raise ValueError("no usable action (values not six finite numbers)")
-    return list(acts)
-
-
 class FilteredEpisode:
     """One episode handed to a filtered delegate. `phase` and `notes` follow rc_v1's EpisodeState so the
     evaluation tools read both kinds alike."""
@@ -390,7 +287,6 @@ class FilteredEpisode:
         self.grip = 1.0                 # the last gripper target sent
         self.catchup = 0                # consecutive catch-up steps (delegates without sync)
         self.catchup_steps = 0
-        self.returning: Mover | None = None   # set when the specialist failed after moving: the way back home
 
     @property
     def notes(self) -> list[str]:
@@ -435,10 +331,7 @@ class SafetyFilter:
                 st.q_intent = st.q_cmd.copy()
             out = self.delegate.act(obs)
             st.calls += 1
-            # The first answer must be a usable action (else the router hands the episode to rc_v1 while the arm
-            # is still at home); later answers are read as leniently as before.
-            acts = usable_actions(out) if st.calls == 1 else (
-                out.get("actions", []) if out.get("type") == "action_chunk" else [out])
+            acts = out.get("actions", []) if out.get("type") == "action_chunk" else [out]
             # Without sync the delegate keeps its own idea of the command: follow that trajectory, so a step
             # the filter shortened is made up on the next ones instead of leaving a permanent offset.
             target = st.q_intent.copy()
@@ -474,7 +367,6 @@ class RouterPolicy(Policy):
         self.rc = NataliePolicyV1()
         self.rc.load()
         self.episodes: dict[str, Any] = {}
-        self.route_notes: dict[str, str] = {}     # episode -> why a specialist was declined (rc_v1 logs it)
         self.routes = routes()
         self.delegates: dict[str, SafetyFilter] = {}
         self.load_errors: dict[str, str] = {}
@@ -560,124 +452,17 @@ class RouterPolicy(Policy):
             if name == "rc_v1":
                 return fam, "rc_v1"
             d = self.delegates.get(name)
-            if d is None:
-                continue
-            try:      # a specialist only on positive evidence in the words; anything unclear is rc_v1's
-                if specialist_evidence(name, instruction) is None and (d.accepts is None or d.accepts(instruction)):
-                    return fam, name
-            except Exception:
-                continue
+            if d is not None and (d.accepts is None or d.accepts(instruction)):
+                return fam, name
         return fam, "rc_v1"
-
-    def _pictures_agree(self, obs: dict, q: np.ndarray, parsed: list[dict]) -> tuple[bool | None, str]:
-        """rc_v1's goal reader on the step-0 pictures against the parsed goals: (True, what) they show the
-        same task, (False, what) they show another, (None, why) nothing was read. Nothing is kept: rc_v1, if
-        it gets the episode, reads them again itself from a fresh state."""
-        if not (PICTURE_VETO and rc_policy.GOAL_IMAGES):
-            return None, "not checked"
-        scratch = EpisodeState()
-        self.rc._deadline = time.monotonic() + self.rc.ACT_SOFT_BUDGET_S
-        views, cams = self.rc._look_cameras(scratch, obs, q)
-        now = {k: np.ascontiguousarray(v[..., ::-1]) for k, v in views.items()}
-        goal = {k: np.ascontiguousarray(decode_jpeg(v)[..., ::-1]) for k, v in obs["goal"].items()}
-        reading = gr.read_goals(now, goal, cams, scratch.fixture, order_hint=parsed)
-        if not reading:
-            return None, "no goal read"
-        ordered = any(g.get("ordered") for g in parsed) or any(g.seat_class == "bolt_through_washer" for g in reading)
-        left = [g.as_parser_goal(ordered) for g in reading]
-        for word in parsed:
-            match = next((p for p in left if rc_policy._fits(word, p)), None)
-            if match is None:
-                return False, gr.describe(reading)
-            left.remove(match)
-        return (not left), gr.describe(reading)
-
-    def _decline(self, name: str, obs: dict) -> tuple[str | None, str]:
-        """(why the specialist must not take this episode or None, a note). Called at the episode's first
-        request, before the specialist: nothing has moved, so rc_v1 can start cleanly from this same step."""
-        text = str(obs.get("instruction", ""))
-        if int(obs.get("step", 0)) != 0:
-            return "the first request is not step 0", ""
-        q = np.asarray(obs["proprio"]["joint_pos"], float)
-        if q.shape != (6,) or float(np.max(np.abs(q - HOME_Q))) > HOME_TOL:
-            return "the arm is not at home", ""
-        images, goal = obs.get("images") or {}, obs.get("goal") or {}
-        if any(v not in images or v not in goal for v in VIEWS):
-            return "a camera or goal view is missing", ""
-        parsed = [g for g in parse_goals(text) if supported(g)]
-        d = self.delegates[name]
-        if name == "ring_act":
-            from .ring_act.astra_act_ring.instruction import is_ring
-            if not is_ring(text):
-                return "its is_ring() says not a ring instruction", ""
-        elif hasattr(d.delegate, "_stack_size"):     # lean_stack / stack_goal / stack_act: their own goal check
-            if len(parsed) != 2:
-                return "not two supported goals", ""
-            size = d.delegate._stack_size([dict(g) for g in parsed], obs)
-            if size not in (24, 30):
-                return f"its bore check gives {size}, not 24 or 30", ""
-        agree, what = self._pictures_agree(obs, q, parsed)
-        if agree is False:
-            return f"the goal pictures show another task: {what}", ""
-        return None, (f"goal pictures agree: {what}" if agree else f"goal pictures: {what}")
-
-    def _to_rc(self, ep_id: str, obs: dict, notes: list[str], q_cmd: np.ndarray | None) -> dict:
-        """rc_v1 takes the episode from this step with a fresh state (it plans and reads the goal pictures as at
-        a first step: the caller makes sure the arm is at home), keeping the notes so far."""
-        rc_st = EpisodeState()
-        if q_cmd is not None:
-            rc_st.q_cmd = np.asarray(q_cmd, float).copy()
-        rc_st.notes.extend(notes)
-        self.rc.episodes[ep_id] = rc_st
-        self.episodes[ep_id] = rc_st
-        return self.rc.act(obs)
-
-    def _return_home(self, st: FilteredEpisode, ep_id: str, obs: dict) -> dict:
-        """After a specialist failed with the arm away from home: open, lift, go to the home look pose through
-        rc_v1's Mover (same speed and box safety), then hand the episode to rc_v1."""
-        q = np.asarray(obs["proprio"]["joint_pos"], float)
-        opening = float(obs["proprio"]["gripper"])
-        if st.returning is None:
-            kin = self.rc.kin
-            kin.set_joints(q)
-            here, rot = np.asarray(kin.grip_point(opening), float), np.asarray(kin.rotation(), float)
-            up = np.array([here[0], here[1], max(float(here[2]), RETURN_LIFT_Z)])
-            st.returning = Mover(kin)
-            st.returning.load([Stage("open", here, rot, 1.0, 12, "count"),
-                               Stage("lift", up, rot, 1.0, 120, "reached"),
-                               Stage("home", self.rc.home_point, self.rc.home_rot, 1.0, 260, "reached")])
-            st.phase = "return-home"
-        a = st.returning.action(q, opening, st.q_cmd)
-        if a is None:
-            st.errors.append(f"step {int(obs.get('step', 0))}: back at home "
-                             f"({float(np.max(np.abs(q - HOME_Q))):.3f} rad off), rc_v1 plans")
-            return self._to_rc(ep_id, obs, st.notes, st.q_cmd)
-        action = self.rc._out(a)
-        st.q_cmd = st.q_cmd + np.clip(np.asarray(action["values"], float), -MAX_DELTA, MAX_DELTA)
-        st.steps += 1
-        return action
 
     def act(self, obs: dict[str, Any]) -> dict[str, Any]:
         ep_id, step = str(obs.get("episode_id")), int(obs.get("step", 0))
         st = self.episodes.get(ep_id)
         if st is None:
             fam, owner = self.owner(str(obs.get("instruction", "")))
-            note = ""
-            if owner != "rc_v1":
-                try:
-                    why, note = self._decline(owner, obs)
-                except Exception as exc:      # the check itself failed: unclear, so rc_v1
-                    why = f"precondition check failed ({type(exc).__name__}: {exc})"
-                if why is not None:
-                    self.route_notes[ep_id] = f"route: {fam} -> {owner} declined ({why}) -> rc_v1"
-                    print(f"[router] {self.route_notes[ep_id]}", flush=True)
-                    if len(self.route_notes) > 8:
-                        self.route_notes.pop(next(iter(self.route_notes)))
-                    owner = "rc_v1"
             if owner != "rc_v1":
                 st = FilteredEpisode(owner, fam, Mover(self.rc.kin))
-                if note:
-                    st.errors.append(note)
             else:
                 st = "rc_v1"
             self.episodes[ep_id] = st
@@ -686,33 +471,17 @@ class RouterPolicy(Policy):
         if isinstance(st, FilteredEpisode):
             if step in st.cache:
                 return st.cache[step]
-            if st.returning is not None:
-                try:
-                    action = self._return_home(st, ep_id, obs)
-                except Exception as exc:      # the way home failed: rc_v1 from where the arm is
-                    st.errors.append(f"step {step}: return home failed ({type(exc).__name__}: {exc}), rc_v1 plans here")
-                    return self._to_rc(ep_id, obs, st.notes, st.q_cmd)
-            else:
-                try:
-                    action = self.delegates[st.owner].act(st, obs)
-                except Exception as exc:
-                    # The specialist failed. Nothing sent yet: rc_v1 starts from this same step, the arm at home.
-                    # After it has moved: back to the home look pose first (rc_v1 reads the goal pictures there).
-                    moved = st.steps > 0 or float(np.max(np.abs(
-                        np.asarray(obs["proprio"]["joint_pos"], float) - HOME_Q))) > HOME_TOL
-                    st.errors.append(f"step {step}: route: {st.owner} failed ({type(exc).__name__}: {exc}) -> rc_v1"
-                                     + (" after returning home" if moved else ""))
-                    print(f"[router] {st.errors[-1]}", flush=True)
-                    if not moved:
-                        return self._to_rc(ep_id, obs, st.notes, st.q_cmd)
-                    st.queue.clear()
-                    try:
-                        action = self._return_home(st, ep_id, obs)
-                    except Exception as exc2:  # the way home failed: rc_v1 from where the arm is
-                        st.errors.append(f"step {step}: return home failed ({type(exc2).__name__}: {exc2}), rc_v1 plans here")
-                        return self._to_rc(ep_id, obs, st.notes, st.q_cmd)
-            if not isinstance(self.episodes.get(ep_id), FilteredEpisode):
-                return action      # rc_v1 took over on this step and keeps its own cache from here
+            try:
+                action = self.delegates[st.owner].act(st, obs)
+            except Exception as exc:  # the delegate failed: rc_v1 takes over from the command as it stands
+                st.errors.append(f"step {step}: {st.owner} {type(exc).__name__}: {exc}; rc_v1 takes over")
+                print(f"[router] {st.errors[-1]}", flush=True)
+                rc_st = EpisodeState()
+                rc_st.q_cmd = st.q_cmd.copy()
+                rc_st.notes.extend(st.notes)
+                self.rc.episodes[ep_id] = rc_st
+                self.episodes[ep_id] = "rc_v1"
+                return self.rc.act(obs)
             st.cache[step] = action
             if len(st.cache) > 64:
                 st.cache.pop(min(st.cache))
@@ -721,6 +490,5 @@ class RouterPolicy(Policy):
         rc_st = self.rc.episodes.get(ep_id)
         if rc_st is not None and self.episodes.get(ep_id) == "rc_v1":
             self.episodes[ep_id] = rc_st   # the evaluation tools read phase/notes/mover from here
-            rc_st.notes.insert(0, self.route_notes.pop(ep_id, None)
-                               or f"route: {family(str(obs.get('instruction', '')))} -> rc_v1")
+            rc_st.notes.insert(0, f"route: {family(str(obs.get('instruction', '')))} -> rc_v1")
         return action

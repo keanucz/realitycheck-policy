@@ -122,7 +122,7 @@ READER_RIGHT_REFINE = os.environ.get("RC_READER_RIGHT_REFINE", "0") == "1"
 KEEP_SPECIFIC_WORDS = os.environ.get("RC_KEEP_SPECIFIC_WORDS", "0")
 # (c) off by default: a fully worded "stand the bolt in the tray" goal runs as in 58fc8df (no goal reader,
 #     pose from the mask rule), the code that completed 4 of 4 on judged hidden 2.
-STAND_PLAIN = os.environ.get("RC_STAND_PLAIN", "1") == "1"
+STAND_PLAIN = os.environ.get("RC_STAND_PLAIN", "0") == "1"
 PICTURE_PICK_RADIUS = 0.06   # metres: among several candidates, the one this close to where the pictures saw the part move from
 
 
