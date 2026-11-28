@@ -1,5 +1,5 @@
 {
   "contract": "v0",
   "schema_version": 3,
-  "entry_point": "policy.rc_v1.policy:NataliePolicyV1"
+  "entry_point": "policy.router:RouterPolicy"
 }

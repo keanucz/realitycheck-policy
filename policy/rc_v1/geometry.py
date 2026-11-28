@@ -124,29 +124,57 @@ def fit_fixture_pose(local_xy: np.ndarray, world_xy: np.ndarray, weights=None) -
     return float(t[0]), float(t[1]), yaw
 
 
-def calibrate_camera(points3d, pixels, guess: Camera, weights=None) -> tuple[Camera, float] | None:
-    """The camera's actual pose this episode from known 3D points and where they appear (PnP).
+CAMERA_JITTER_POS_M = 0.015 / math.sqrt(3)                # sigma of the engine's +-15 mm per-axis tripod jitter
+CAMERA_JITTER_ROT_RAD = math.radians(1.5) / math.sqrt(3)  # sigma of its +-1.5 deg per-axis jitter
+KEYPOINT_SIGMA_PX = 4.0                                   # side-view fixture keypoints sit 2-4 px off
 
-    The side cameras keep their lens (fovy) but are moved a few cm each episode; points whose world
-    positions are known exactly (fixture keypoints once the wrist camera has located the fixture, or
-    robot points from the joints) pin the pose down. Starts from the nominal pose. Returns the camera and
-    the RMS reprojection error in pixels, or None with too few points."""
-    import cv2
+
+def _rodrigues(w: np.ndarray) -> np.ndarray:
+    th = float(np.linalg.norm(w))
+    if th < 1e-12:
+        return np.eye(3)
+    k = w / th
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+
+
+def calibrate_camera(points3d, pixels, guess: Camera, weights=None) -> tuple[Camera, float] | None:
+    """The camera's actual pose this episode from known 3D points and where they appear.
+
+    The side cameras keep their lens (fovy) but the engine moves them each episode (+-15 mm and +-1.5 deg
+    per axis). The fixture keypoints are too few and too clustered for a free PnP: it fits them and then
+    puts the parts 25-30 mm off. So this solves for the most likely jitter given the points: reprojection
+    error in pixels plus a Gaussian prior on the jitter, starting from the nominal pose. Held-out audit
+    (keanudevin/detection-audit, 400 scenes), ground error at the parts: right camera 30 mm nominal, 27 mm
+    free PnP, 14 mm with this; left 73 / 20 / 18 mm. Returns the camera and the RMS reprojection error in
+    pixels, or None with fewer than 3 points."""
     P = np.asarray(points3d, np.float64).reshape(-1, 3)
     uv = np.asarray(pixels, np.float64).reshape(-1, 2)
-    if len(P) < 4:
+    if len(P) < 3:
         return None
-    K = np.array([[guess.f, 0, (guess.w - 1) / 2], [0, guess.f, (guess.h - 1) / 2], [0, 0, 1]], np.float64)
-    flip = np.diag([1.0, -1.0, -1.0])            # MuJoCo camera axes (y up, looking down -z) -> OpenCV
-    R_wc = (guess.rot @ flip).T
-    rvec, _ = cv2.Rodrigues(R_wc)
-    tvec = -R_wc @ guess.pos
-    ok, rvec, tvec = cv2.solvePnP(P, uv, K, None, rvec.copy(), tvec.reshape(3, 1).copy(),
-                                  useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
-    if not ok:
-        return None
-    R_wc, _ = cv2.Rodrigues(rvec)
-    pos = (-R_wc.T @ tvec).ravel()
-    cam = Camera(pos, R_wc.T @ flip, math.degrees(2 * math.atan((guess.h / 2) / guess.f)), guess.w, guess.h)
+    w = np.ones(len(P)) if weights is None else np.sqrt(np.asarray(weights, np.float64).reshape(-1))
+    fovy = math.degrees(2 * math.atan((guess.h / 2) / guess.f))
+
+    def cam_of(x):
+        return Camera(guess.pos + x[3:], _rodrigues(x[:3]) @ guess.rot, fovy, guess.w, guess.h)
+
+    def resid(x):
+        d = cam_of(x).project(P) - uv
+        d = np.where(np.isfinite(d), d, 1e3) * w[:, None]
+        return np.r_[d.ravel() / KEYPOINT_SIGMA_PX, x[:3] / CAMERA_JITTER_ROT_RAD, x[3:] / CAMERA_JITTER_POS_M]
+
+    x = np.zeros(6)
+    for _ in range(20):  # Gauss-Newton with a numerical Jacobian: 6 unknowns
+        r = resid(x)
+        J = np.empty((len(r), 6))
+        for j in range(6):
+            dx = np.zeros(6)
+            dx[j] = 1e-7
+            J[:, j] = (resid(x + dx) - r) / 1e-7
+        step = np.linalg.lstsq(J, -r, rcond=None)[0]
+        x = x + step
+        if np.linalg.norm(step) < 1e-10:
+            break
+    cam = cam_of(x)
     err = float(np.sqrt(np.mean(np.sum((cam.project(P) - uv) ** 2, axis=1))))
     return cam, err

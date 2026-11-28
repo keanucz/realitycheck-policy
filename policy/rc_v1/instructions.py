@@ -18,6 +18,9 @@ STAND_RE = re.compile(r"\b(stand|standing|upright|on its head|head down|head-dow
 STACK_RE = re.compile(r"\b(onto|over|around|through|on top of)\b")
 SIZE_BEFORE_RE = re.compile(r"\bm(\d{2})(?:x\d+)?\s+(?:\w+\s+)?$")       # "the M24 bolt", "M33 washer"
 SIZE_AFTER_RE = re.compile(r"^\w+\s+m(\d{2})(?:x\d+)?\b")                  # "bolt m30x100" (drawing names)
+SEAT_SIZE_WORD_RE = re.compile(r"\b(?:small|smaller|smallest|large|larger|largest|big|bigger|biggest)\s+"
+                               r"(?:m\d{2}\s+)?(?:hex\s+)?(?:hole|bore|pocket|tray)\b")
+BASE_MENTION_RE = re.compile(r"\b(?:through|onto|over|around|on top of)\s+(?:the|it|its)\s+(?:m\d{2}\s+)?$")
 SEAT_SIZE_RE = re.compile(r"\bm(\d{2})\s+(?:hex\s+)?(?:bore|hole|pocket)\b")
 
 
@@ -28,6 +31,15 @@ def _shape(word: str) -> str:
 def parse_goals(text: str) -> list[dict]:
     """Ordered goals: {shape, size, near, seat, pose, on, ordered}. seat is tray|hole|pocket|None;
     `on` names a shape the part stacks on (washer over a hole, washer around a bolt), else None."""
+    try:  # unseen phrasings -> the words below (screw -> bolt, bin -> tray, ...); pack wordings unchanged
+        from .instruction_words import normalise
+    except ImportError:  # run as a plain file (tools that load this module by path)
+        normalise = None
+    if normalise is not None:
+        try:
+            text = normalise(text)
+        except Exception:
+            pass
     t = " " + text.lower().replace(",", " ,") + " "
     ordered = bool(re.search(r"\bthen\b|\bfirst\b|\bbefore\b|\bafter\b", t))
     # Spatial conditions name the tray or the robot, which are not targets: pull them out first.
@@ -36,6 +48,10 @@ def parse_goals(text: str) -> list[dict]:
     for s, e, _ in near_spans:
         masked = masked[:s] + " " * (e - s) + masked[e:]
     parts = [(m.start(), _shape(m.group(1))) for m in PART_RE.finditer(masked)]
+    # A part named as the base of a stack inside another part's clause ("insert the bolt through the washer
+    # into the hole") is not a goal and must not end that clause: drop it before seats are bound.
+    parts = [(pos, shape) for i, (pos, shape) in enumerate(parts)
+             if not (i and BASE_MENTION_RE.search(masked[max(0, pos - 20):pos]))]
     seats = [(m.start(), m.group(1)) for m in SEAT_RE.finditer(masked)]
     goals = []
     for i, (pos, shape) in enumerate(parts):
@@ -45,11 +61,11 @@ def parse_goals(text: str) -> list[dict]:
         # last one before it ("Seat the nut in its hex pocket" vs "...the nut, the hex pocket first").
         after = [s for s in seats if pos < s[0] < nxt]
         seat_word = after[0][1] if after else None
-        window = masked[prev:pos + 12]
+        window = SEAT_SIZE_WORD_RE.sub(" ", masked[prev:pos + 12])
         size = "small" if SMALL_RE.search(window) else "large" if LARGE_RE.search(window) else None
         near = next((w for s, e, w in near_spans if prev <= s < nxt + 40 and s > pos - 40), None)
         clause = masked[pos:nxt]
-        on, on_mm = None, None
+        on, on_mm, on_size = None, None, None
         m = STACK_RE.search(clause)
         if m:  # "washer around the standing bolt": the base is the next PART named before any seat word
             rest = masked[pos + m.end():]
@@ -58,6 +74,8 @@ def parse_goals(text: str) -> list[dict]:
                 on = _shape(pm.group(1))
                 mb_on = SIZE_BEFORE_RE.search(rest[:pm.start()])
                 on_mm = int(mb_on.group(1)) if mb_on else None
+                base_words = rest[:pm.start()]
+                on_size = "small" if SMALL_RE.search(base_words) else "large" if LARGE_RE.search(base_words) else None
         seat = {"tray": "tray", "hole": "hole", "bore": "hole", "hex pocket": "pocket", "pocket": "pocket"}.get(seat_word)
         mb = SIZE_BEFORE_RE.search(masked[max(prev, pos - 16):pos])
         ma = SIZE_AFTER_RE.search(masked[pos:pos + 24])
@@ -67,10 +85,16 @@ def parse_goals(text: str) -> list[dict]:
                       "seat_mm": int(ms.group(1)) if ms else None,
                       # "standing" describes this part unless it is stacked on another (then it is the base's)
                       "pose": "standing" if (STAND_RE.search(clause) and on is None) else None,
-                      "on": on, "on_mm": on_mm, "ordered": ordered})
+                      "on": on, "on_mm": on_mm, "on_size": on_size, "ordered": ordered,
+                      # the base part's size, for tools that read seat_size (parser_check): "m24" or a size rule
+                      "seat_size": (f"m{on_mm}" if on_mm else on_size) if on else None})
     # "...the washer over the M24 bore, then insert the bolt through it": the bolt goes into the same bore,
     # resting on the washer (the engine's {part, seat: <hole>, on: <washer>} goal).
     for i, g in enumerate(goals):
+        if i and g["on"] == "washer" and g["seat"] == "hole" and g["seat_mm"] is None:
+            prev = goals[i - 1]   # "...through the washer into the hole": the washer's bore
+            if prev["shape"] == "washer" and prev["seat"] == "hole":
+                g["seat_mm"] = prev.get("seat_mm")
         if i and g["seat"] is None and g["on"] is None and g["shape"] == "bolt" and re.search(r"\bthrough\b", t):
             prev = goals[i - 1]
             if prev["shape"] == "washer" and prev["seat"] == "hole":

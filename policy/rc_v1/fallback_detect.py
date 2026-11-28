@@ -39,6 +39,9 @@ WASHERS = {  # size: (part_id, outer diameter, thickness); only m33 is a kit par
     "m33": ("washer_m33", 0.060, 0.0050), "m12": ("washer_m12", 0.024, 0.0025),
     "m16": ("washer_m16", 0.030, 0.0030), "m20": ("washer_m20", 0.037, 0.0030),
 }
+BOLT_FRAME = {  # size: (body origin's distance from the tip along the axis, centre of mass beyond the origin)
+    "m16": (0.03000, 0.006103), "m24": (0.04250, 0.008942), "m30": (0.05935, 0.012175),
+}
 KIT = {"bolt_m16x50", "bolt_m24x70", "bolt_m30x100", "nut_m24", "nut_m30", "nut_m36", "washer_m33"}
 
 # ------------------------------------------------------------------ tunables (chosen on overlays + the 160 scenes)
@@ -54,11 +57,24 @@ WORKSPACE = ((0.30, 1.02), (-0.82, 0.68))   # table-plane rectangle (x range, y 
 FIXTURE_HUE, FIXTURE_S, FIXTURE_V = (80, 108), 90, 110
 ON_FIXTURE_FRACTION = 0.5         # blobs with this share of pixels inside the fixture outline are dropped
 LEAN_ELEVATIONS = (40.0, 50.0, 60.0, 70.0)  # degrees; the practice scenes lean at 45 to 60
-LEAN_PENALTY = 0.04               # a leaning hypothesis must beat lying/standing by this much IoU
+LEAN_PENALTY = 0.04               # coarse stage (size class): a leaning start must beat the others by this much IoU
+LEAN_MARGIN = 0.03                # pose stage: next to the block, leaning wins unless lying overlaps this much better
+STAND_MARGIN = 0.06               # pose stage: standing wins unless lying overlaps this much better
+BLOCK_MARGIN = 0.005              # metres inside the block's footprint before a lying bolt counts as impossible
 LEAN_NEAR_FIXTURE_PX = 14         # and the blob must touch the fixture (bolts lean on the block)
 HOLE_MIN_WASHER = 0.10            # hole area / filled area: a washer shows its hole
 HOLE_MAX_BOLT = 0.12              # a bolt has no hole (thread shading makes small ones)
 TRUNCATED_CONF = 0.7              # confidence factor for a blob cut by the image border
+REFINE_STEPS = (0.004, 0.004, math.radians(6.0), math.radians(6.0))   # first steps in x, y, yaw, tilt
+REFINE_ROUNDS, REFINE_PASSES = 3, 4   # the steps halve each round: 4, 2, 1 mm and 6, 3, 1.5 degrees
+LEAN_RANGE = (math.radians(-80.0), math.radians(-25.0))   # tip->head elevation of a leaning bolt
+FREE = {"lying": (0, 1, 2), "standing": (0, 1), "leaning": (0, 1, 2, 3), "leaning_fixed": (0, 1),
+        "flat": (0, 1), "on_edge": (0, 1, 2)}
+LEAN_SCAN_STEP = math.radians(2.5)   # tilt scan of a leaning bolt against the block (needs the fixture pose)
+LEAN_SCAN_TURN = math.radians(25.0)  # ... and how far its direction on the table may turn
+LEAN_SCAN_LOSS = 0.03                # overlap a scanned tilt may lose against the free fit
+NUT_SIZE_BY_REFINED_FIT = True      # choose a nut's size after refining every close size, not from the coarse overlap
+NUT_SIZE_CLOSE = 0.15              # coarse overlap within this of the best counts as close
 MIN_IOU = 0.45                    # below this nothing in the catalogue explains the blob
 FIXTURE_HALF, FIXTURE_TOP = (0.125, 0.115), 0.115
 NOMINAL_RIGHT = {"pos": (1.1212, -0.1976, 0.5601), "fovy": 54.9,
@@ -114,11 +130,16 @@ class Part:
     head_px: np.ndarray | None = None  # bolts: head centre pixel (the engine's bolt keypoint)
     tip_px: np.ndarray | None = None   # bolts: shank end pixel
     pose: str | None = None           # bolts: "lying" | "leaning" | "standing"; nuts and washers: "flat" | "on_edge"
-    xy: np.ndarray | None = None      # world xy of the part's middle
+    xy: np.ndarray | None = None      # world xy of the part's centre (bolts: centre of mass, as the policy assumes)
     iou: float = 0.0
     in_kit: bool = True               # False for decoys (small nuts and washers)
     scores: dict = field(default_factory=dict)   # best IoU per (kind, size), for debugging
     truncated: bool = False           # cut by the image border (confidence is lowered)
+    head_xyz: np.ndarray | None = None    # bolts: world head centre of the fitted pose
+    tip_xyz: np.ndarray | None = None     # bolts: world shank end of the fitted pose
+    origin_xyz: np.ndarray | None = None  # world body origin (bolts: on the axis, per the drawing; else the centre)
+    yaw: float | None = None          # world yaw of the tip->head axis (bolts) or of an on-edge nut's hole axis
+    alternatives: tuple = ()          # bolts: another pose the silhouette fits nearly as well
 
 
 # ------------------------------------------------------------------ segmentation
@@ -129,21 +150,22 @@ def workspace_polygon(camera) -> np.ndarray:
 
 
 def fixture_outline(hsv: np.ndarray, camera=None, fixture=None) -> np.ndarray | None:
-    """Convex outline (N, 2) of the cyan fixture: from its colour, or from its pose when that is given."""
-    if camera is not None and fixture is not None:
-        hx, hy = FIXTURE_HALF
-        x, y, yaw = fixture
-        c, s = math.cos(yaw), math.sin(yaw)
-        pts = [(x + c * a - s * b, y + s * a + c * b, z) for a in (-hx, hx) for b in (-hy, hy) for z in (0.0, FIXTURE_TOP)]
-        return cv2.convexHull(camera.project(np.array(pts)).astype(np.float32)).reshape(-1, 2)
+    """Convex outline (N, 2) of the cyan fixture: from its colour (always consistent with the image), or,
+    when no cyan is found, from its pose through the camera (off by the camera's error)."""
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     cyan = ((h >= FIXTURE_HUE[0]) & (h <= FIXTURE_HUE[1]) & (s >= FIXTURE_S) & (v >= FIXTURE_V)).astype(np.uint8)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(cyan)
-    if n < 2 or stats[1:, cv2.CC_STAT_AREA].max() < 400:
+    if n >= 2 and stats[1:, cv2.CC_STAT_AREA].max() >= 400:
+        big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        ys, xs = np.nonzero(lab == big)
+        return cv2.convexHull(np.stack([xs, ys], 1).astype(np.float32)).reshape(-1, 2)
+    if camera is None or fixture is None:
         return None
-    big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    ys, xs = np.nonzero(lab == big)
-    return cv2.convexHull(np.stack([xs, ys], 1).astype(np.float32)).reshape(-1, 2)
+    hx, hy = FIXTURE_HALF
+    x, y, yaw = fixture
+    c, s = math.cos(yaw), math.sin(yaw)
+    pts = [(x + c * a - s * b, y + s * a + c * b, z) for a in (-hx, hx) for b in (-hy, hy) for z in (0.0, FIXTURE_TOP)]
+    return cv2.convexHull(camera.project(np.array(pts)).astype(np.float32)).reshape(-1, 2)
 
 
 def table_tone(image_bgr: np.ndarray, hsv: np.ndarray, work_mask: np.ndarray) -> tuple[float, float, float]:
@@ -352,7 +374,8 @@ def _bolt_hypotheses(camera, blob: Blob) -> list[dict]:
                 if pix:
                     out.append({"kind": "bolt", "size": size, "part_id": pid, "pose": pose, "iou": iou,
                                 "score": iou - (LEAN_PENALTY if pose == "leaning" else 0.0),
-                                "head_px": pix[0], "tip_px": pix[1], "model_px": pix[2], "z": float(mid[2])})
+                                "head_px": pix[0], "tip_px": pix[1], "model_px": pix[2], "z": float(mid[2]),
+                                "yaw": math.atan2(axis[1], axis[0]), "elev": math.asin(float(np.clip(axis[2], -1, 1)))})
     return out
 
 
@@ -362,22 +385,174 @@ def _round_hypotheses(camera, blob: Blob) -> list[dict]:
     for kind, table in (("nut", NUTS), ("washer", WASHERS)):
         for size, (pid, width, thick) in table.items():
             radius = 0.54 * width if kind == "nut" else 0.5 * width
-            models = [("flat", disc_model(radius, thick), np.array([0.0, 0.0, 0.5 * thick]))]
+            models = [("flat", disc_model(radius, thick), np.array([0.0, 0.0, 0.5 * thick]), 0.0)]
             if kind == "nut":
                 for yaw in np.radians(np.arange(0.0, 180.0, 30.0)):
                     a = np.array([math.cos(yaw), math.sin(yaw), 0.0])
                     centre = np.array([0.0, 0.0, radius])
                     solid = np.vstack([_ring(centre - 0.5 * thick * a, a, radius), _ring(centre + 0.5 * thick * a, a, radius)])
-                    models.append(("on_edge", [solid], centre))
-            for pose, solids, anchor in models:
+                    models.append(("on_edge", [solid], centre, float(yaw)))
+            for pose, solids, anchor, yaw in models:
                 iou, pix = _render(camera, solids, anchor, blob)
                 if pix:
                     out.append({"kind": kind, "size": size, "part_id": pid, "pose": pose, "iou": iou, "score": iou,
-                                "model_px": pix[0], "z": float(anchor[2])})
+                                "model_px": pix[0], "z": float(anchor[2]), "yaw": yaw, "elev": 0.0})
     return out
 
 
-def classify(camera, blob: Blob) -> Part | None:
+# ------------------------------------------------------------------ pose refinement: the fitted model IS the pose
+def posed_model(h: dict, theta) -> tuple[list, dict]:
+    """Solids and world key points of hypothesis `h` at theta = (x, y, yaw, elevation), resting on z = 0.
+    (x, y) is the middle between head centre and tip for a bolt, the centre for a nut or washer."""
+    x, y, yaw, elev = (float(v) for v in theta)
+    if h["kind"] == "bolt":
+        axis = np.array([math.cos(elev) * math.cos(yaw), math.cos(elev) * math.sin(yaw), math.sin(elev)])
+        solids, head, tip = bolt_model(h["size"], axis)
+        mid = 0.5 * (head + tip)
+        move = np.array([x - mid[0], y - mid[1], 0.0])
+        return [s + move for s in solids], {"head": head + move, "tip": tip + move, "centre": mid + move}
+    _, width, thick = (NUTS if h["kind"] == "nut" else WASHERS)[h["size"]]
+    radius = 0.54 * width if h["kind"] == "nut" else 0.5 * width
+    if h["pose"] == "on_edge":
+        a, centre = np.array([math.cos(yaw), math.sin(yaw), 0.0]), np.array([x, y, radius])
+        return [np.vstack([_ring(centre - 0.5 * thick * a, a, radius), _ring(centre + 0.5 * thick * a, a, radius)])], {"centre": centre}
+    return [m + np.array([x, y, 0.0]) for m in disc_model(radius, thick)], {"centre": np.array([x, y, 0.5 * thick])}
+
+
+def overlap(camera, solids, blob: Blob) -> float:
+    """IoU of the solids' silhouette, drawn where they are (no sliding), with the blob."""
+    x0, y0, x1, y1 = blob.box
+    canvas = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    for s in solids:
+        poly = cv2.convexHull(camera.project(s).astype(np.float32)).reshape(-1, 2)
+        if not np.isfinite(poly).all():
+            return 0.0
+        cv2.fillConvexPoly(canvas, np.round((poly - (x0, y0)) * 8).astype(np.int32), 1, cv2.LINE_8, 3)
+    roi = blob.mask[y0:y1, x0:x1]
+    inter = float((roi & (canvas > 0)).sum())
+    return inter / max(float(roi.sum() + (canvas > 0).sum() - inter), 1.0)
+
+
+def refine(camera, blob: Blob, h: dict) -> dict:
+    """Local search over the hypothesis' world pose (x, y, yaw, and tilt when leaning) for the best overlap.
+    Returns the hypothesis with `iou`, `theta` and the world `points` of the refined pose."""
+    start = camera.to_plane(h["model_px"], h["z"])
+    if start is None:
+        return {**h, "points": None}
+    theta = np.array([start[0], start[1], h["yaw"], h["elev"]])
+    steps = np.array(REFINE_STEPS)
+    best = overlap(camera, posed_model(h, theta)[0], blob)
+    for _ in range(REFINE_ROUNDS):
+        for _ in range(REFINE_PASSES):
+            moved = False
+            for i in FREE[h["pose"]]:
+                for sign in (1.0, -1.0):
+                    t = theta.copy()
+                    t[i] += sign * steps[i]
+                    t[3] = float(np.clip(t[3], *LEAN_RANGE)) if i == 3 else t[3]
+                    score = overlap(camera, posed_model(h, t)[0], blob)
+                    if score > best + 1e-6:
+                        best, theta, moved = score, t, True
+            if not moved:
+                break
+        steps = steps * 0.5
+    return {**h, "iou": best, "theta": theta, "points": posed_model(h, theta)[1]}
+
+
+def in_block(fixture, xy, margin: float = BLOCK_MARGIN) -> bool:
+    """Is world point xy inside the fixture block's footprint (by more than `margin`)?"""
+    if fixture is None:
+        return False
+    x, y, yaw = fixture
+    c, s = math.cos(yaw), math.sin(yaw)
+    dx, dy = float(xy[0]) - x, float(xy[1]) - y
+    return abs(c * dx + s * dy) < FIXTURE_HALF[0] - margin and abs(-s * dx + c * dy) < FIXTURE_HALF[1] - margin
+
+
+def block_distance(fixture, xy) -> float:
+    """Distance of world point xy from the fixture block's footprint (negative inside)."""
+    x, y, yaw = fixture
+    c, s = math.cos(yaw), math.sin(yaw)
+    dx, dy = float(xy[0]) - x, float(xy[1]) - y
+    ox, oy = abs(c * dx + s * dy) - FIXTURE_HALF[0], abs(-s * dx + c * dy) - FIXTURE_HALF[1]
+    return math.hypot(max(ox, 0.0), max(oy, 0.0)) if max(ox, oy) > 0 else max(ox, oy)
+
+
+def lean_on_block(camera, blob: Blob, fit: dict, fixture) -> dict:
+    """A leaning bolt's tilt from where it touches the block. The silhouette barely changes with tilt, but the
+    rim of the shank end rests on the block's side face, so the tip centre is radius * sin(tilt) from the
+    footprint (measured on the labelled scenes: equal to 0.1 mm). Scan the tilt, keep the image axis and
+    the overlap, take the tilt that puts the tip there."""
+    radius = 0.5 * BOLTS[fit["size"]][1]
+    centre_px = camera.project(fit["points"]["centre"])
+    best, best_miss = fit, abs(block_distance(fixture, fit["points"]["tip"][:2]) - radius * math.sin(abs(fit["theta"][3])))
+    for elev in np.arange(LEAN_RANGE[0], LEAN_RANGE[1] + 1e-9, LEAN_SCAN_STEP):
+        axes = axis_candidates(camera, blob.centre, blob.axis, float(elev))
+        if not axes:
+            continue
+        yaw = min((math.atan2(a[1], a[0]) for a in axes),
+                  key=lambda w: abs(math.atan2(math.sin(w - fit["theta"][2]), math.cos(w - fit["theta"][2]))))
+        if abs(math.atan2(math.sin(yaw - fit["theta"][2]), math.cos(yaw - fit["theta"][2]))) > LEAN_SCAN_TURN:
+            continue                     # the mirror solution of the image axis: another bolt direction
+        z = float(posed_model(fit, (0.0, 0.0, yaw, elev))[1]["centre"][2])
+        trial = refine(camera, blob, {**fit, "pose": "leaning_fixed", "yaw": yaw, "elev": float(elev),
+                                      "model_px": centre_px, "z": z})
+        if trial.get("points") is None or trial["iou"] < fit["iou"] - LEAN_SCAN_LOSS:
+            continue
+        miss = abs(block_distance(fixture, trial["points"]["tip"][:2]) - radius * math.sin(abs(elev)))
+        if miss < best_miss:
+            best, best_miss = {**trial, "pose": "leaning"}, miss
+    return best
+
+
+def best_pose(camera, blob: Blob, hyps: list[dict], kind: str, size: str, fixture=None) -> dict:
+    """The winning part in its resting pose: the best start of every pose is refined, then they are compared.
+
+    Overlap alone cannot always tell a bolt's poses apart, so two physical rules decide the close calls:
+    next to the block a bolt leans unless lying fits clearly better, or lying would put it inside the block;
+    a bolt whose silhouette fits standing about as well as lying is standing (a lying bolt mimics a standing
+    one only when it points straight at the lens). `alternatives` lists the pose that was nearly as good."""
+    starts: dict = {}
+    for h in hyps:
+        if (h["kind"], h["size"]) == (kind, size) and h["score"] > starts.get(h["pose"], {"score": -1.0})["score"]:
+            starts[h["pose"]] = h
+    fits = {pose: refine(camera, blob, h) for pose, h in starts.items()}
+    fits = {pose: f for pose, f in fits.items() if f.get("points") is not None}
+    if kind != "bolt" or "lying" not in fits:
+        return max(fits.values(), key=lambda f: f["iou"]) if fits else {"points": None}
+    lying, leaning, standing = fits["lying"], fits.get("leaning"), fits.get("standing")
+    lying_blocked = any(in_block(fixture, lying["points"][k][:2]) for k in ("head", "tip"))
+    if leaning is not None and (lying_blocked or leaning["iou"] >= lying["iou"] - LEAN_MARGIN):
+        if fixture is not None:
+            leaning = lean_on_block(camera, blob, leaning, fixture)
+        return {**leaning, "alternatives": () if lying_blocked else ("lying",)}
+    if standing is not None and standing["iou"] >= lying["iou"] - STAND_MARGIN:
+        return {**standing, "alternatives": ("lying",) if lying["iou"] >= standing["iou"] - STAND_MARGIN else ()}
+    close = standing is not None and standing["iou"] >= lying["iou"] - 2 * STAND_MARGIN
+    return {**lying, "alternatives": ("standing",) if close else ()}
+
+
+def _part(camera, blob: Blob, fit: dict, conf: float, per_class: dict) -> Part:
+    pts = fit["points"]
+    centre, head, tip, origin, yaw = pts["centre"], None, None, pts["centre"], None
+    if fit["kind"] == "bolt":
+        head, tip = pts["head"], pts["tip"]
+        axis = (head - tip) / np.linalg.norm(head - tip)
+        from_tip, com = BOLT_FRAME[fit["size"]]
+        origin = tip + from_tip * axis
+        centre = origin + com * axis                 # the policy treats a bolt's xy as its centre of mass
+        yaw = None if fit["pose"] == "standing" else float(fit["theta"][2])
+    elif fit["pose"] == "on_edge":
+        yaw = float(fit["theta"][2])
+    px = camera.project(pts["centre"])
+    return Part(fit["kind"], fit["size"], fit["part_id"], conf, np.asarray(px, float), blob.mask, blob.contour,
+                None if head is None else camera.project(head), None if tip is None else camera.project(tip),
+                fit["pose"], np.asarray(centre[:2], float), float(fit["iou"]), fit["part_id"] in KIT,
+                {f"{k[0]}_{k[1]}": round(v, 3) for k, v in per_class.items()}, blob.truncated,
+                head, tip, np.asarray(origin, float), yaw, tuple(fit.get("alternatives", ())))
+
+
+def classify(camera, blob: Blob, fixture=None) -> Part | None:
     hyps = []
     if blob.hole <= HOLE_MAX_BOLT:
         hyps += _bolt_hypotheses(camera, blob)
@@ -395,11 +570,16 @@ def classify(camera, blob: Blob) -> Part | None:
     conf = float(np.clip(best["iou"], 0, 1) * np.clip(0.5 + 5.0 * (best["score"] - rival), 0.5, 1.0))
     if blob.truncated:
         conf *= TRUNCATED_CONF
-    world = camera.to_plane(best["model_px"], best["z"])
-    return Part(best["kind"], best["size"], best["part_id"], conf, np.asarray(best["model_px"], float), blob.mask,
-                blob.contour, best.get("head_px"), best.get("tip_px"), best["pose"],
-                None if world is None else world[:2], best["iou"], best["part_id"] in KIT,
-                {f"{k[0]}_{k[1]}": round(v, 3) for k, v in per_class.items()}, blob.truncated)
+    fit = best_pose(camera, blob, hyps, best["kind"], best["size"], fixture)
+    if NUT_SIZE_BY_REFINED_FIT and best["kind"] == "nut":
+        # Nut sizes are 20 percent apart and the coarse overlap (six yaws, slid onto the centroid) confuses
+        # neighbours: refine every nut size that came close and let the refined overlap choose.
+        close = [k[1] for k, v in per_class.items() if k[0] == "nut" and v >= best["score"] - NUT_SIZE_CLOSE]
+        fits = [best_pose(camera, blob, hyps, "nut", size, fixture) for size in close]
+        fit = max((f for f in fits if f.get("points") is not None), key=lambda f: f["iou"], default=fit)
+    if fit.get("points") is None:
+        return None
+    return _part(camera, blob, fit, conf, per_class)
 
 
 def find_parts(image_bgr: np.ndarray, camera=None, fixture=None, kit_only: bool = False) -> list[Part]:
@@ -413,7 +593,7 @@ def find_parts(image_bgr: np.ndarray, camera=None, fixture=None, kit_only: bool 
     image_bgr = np.ascontiguousarray(image_bgr)
     parts = []
     for blob in find_blobs(image_bgr, camera, fixture):
-        part = classify(camera, blob)
+        part = classify(camera, blob, fixture)
         if part is not None and (part.in_kit or not kit_only):
             parts.append(part)
     return sorted(parts, key=lambda p: -p.conf)

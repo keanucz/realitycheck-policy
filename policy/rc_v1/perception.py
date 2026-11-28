@@ -334,7 +334,8 @@ class Perception:
     # ------------------------------------------------------------------ classical fallback (no network)
     def classical_parts(self, views, cams, fixture=None, order=("right",)) -> list:
         """Every kit part the classical detector sees (fallback_detect: bright metal blobs, size class from a
-        metric silhouette fit with the calibrated camera), as PartEstimates like find_all's. Right camera
+        metric silhouette fit with the calibrated camera), as PartEstimates like find_all's. Each carries the
+        world pose of the fitted model: xy at the part's true height, and for bolts pose, head_xyz, tip_xyz. Right camera
         only by default: that is the view it was measured on (290 of 290 labelled bolts, right size)."""
         from . import fallback_detect as fd
         out = []
@@ -348,6 +349,31 @@ class Perception:
                 if est is not None:
                     out.append(est)
         return out
+
+    def nut_on_edge(self, img: np.ndarray, cam: Camera, near_xy, fixture=None, within: float = 0.05):
+        """A nut standing on its edge near `near_xy`, seen by the classical silhouette fit in one view (the
+        exact wrist camera from above): (world xy of its middle, unit xy of its hole axis), else None.
+
+        The network never says a nut is on edge, so before this the policy grasped such nuts as if flat and
+        set them in their pocket on edge (bolt_and_nut_to_fixture: 12 of seeds 900-939, every one failed)."""
+        from . import fallback_detect as fd
+        bgr = np.ascontiguousarray(img[..., ::-1])   # the policy holds RGB frames
+        nuts = [p for p in fd.find_parts(bgr, cam, fixture, kit_only=True)
+                if p.kind == "nut" and p.xy is not None and np.linalg.norm(np.asarray(p.xy) - near_xy) <= within]
+        if not nuts:
+            return None
+        p = min(nuts, key=lambda p: np.linalg.norm(np.asarray(p.xy) - near_xy))
+        if p.pose != "on_edge":
+            return None
+        # The silhouette from above is the nut's side: long across the hole axis, short along it.
+        height = 0.5 * CELL["parts"][p.part_id]["across_flats"]
+        w = [cam.to_plane(uv, height) for uv in np.asarray(p.contour, float)]
+        w = np.array([x[:2] for x in w if x is not None])
+        if len(w) < 8:
+            return None
+        _, _, vt = np.linalg.svd(w - w.mean(0), full_matrices=False)
+        long = vt[0] / np.linalg.norm(vt[0])
+        return np.asarray(p.xy, float), np.array([-long[1], long[0]])
 
     def _classical_estimate(self, p, cam_name: str, cam: Camera):
         ys, xs = np.nonzero(p.mask)
@@ -368,32 +394,55 @@ class Perception:
         est = self.orient(inst, cam, PartEstimate(p.part_id, loc[0], loc[1], cam_name, float(p.conf)))
         est.detector = "classical"
         est.truncated = bool(p.truncated)
-        if p.head_px is not None:   # bolts: the fitted model's head centre and shank end, not mask percentiles
-            z = part_rest_height(p.part_id)
-            a, b = cam.to_plane(p.tip_px, z), cam.to_plane(p.head_px, z)
+        if p.xy is not None:        # the fitted pose's centre at its true height, not a blob pixel cast on the table
+            est.xy = np.asarray(p.xy, float)
+        if p.head_px is not None:   # bolts: pixels, resting pose and 3D head and tip all from the fitted model
             est.head_px, est.tip_px = np.asarray(p.head_px, float), np.asarray(p.tip_px, float)
             est.camera, est.seen_from = cam, np.asarray(cam.pos[:2], float)
-            if a is not None and b is not None and np.linalg.norm((b - a)[:2]) > 1e-6:
-                est.axis_xy = (b - a)[:2] / np.linalg.norm((b - a)[:2])
-                est.head_known = True
+            est.pose, est.alternatives = p.pose, tuple(p.alternatives)
+            est.head_xyz, est.tip_xyz = np.asarray(p.head_xyz, float), np.asarray(p.tip_xyz, float)
+            level = (est.head_xyz - est.tip_xyz)[:2]
+            est.head_known = bool(np.linalg.norm(level) > 0.005)   # a standing bolt has no direction on the table
+            if est.head_known:
+                est.axis_xy = level / np.linalg.norm(level)
         return est
 
-    def classical_veto(self, ests: list, classical: list) -> list:
-        """Drop network estimates whose size label the classical detector contradicts: same place, same
-        shape, another size, seen whole and with confidence (the network reads many M24 bolts as M30)."""
-        keep = []
+    def classical_merge(self, ests: list, classical: list, pids, resize: bool, add: bool,
+                        whole_only: bool = False) -> tuple[list, list]:
+        """One candidate set from network and classical estimates, and a note for every change made.
+
+        Estimates of the same shape within 3 cm are one physical part. The network's estimate stays unless
+        `resize` is set and the classical one, seen whole and with confidence, measures another size and no
+        classical part there agrees with the network: then the classical estimate (its size and its own
+        pixels) takes its place, or the part is dropped when that size is not wanted. With `add`, wanted
+        classical parts the network did not see join the set; `whole_only` leaves out parts cut by the image
+        border (a cut part reads small, which a size comparison must not trust)."""
+        shape = pids[0].split("_")[0]
+        classical = [c for c in classical if c.part_id.split("_")[0] == shape]
+        out, notes = [], []
         for e in ests:
-            shape = e.part_id.split("_")[0]
-            rivals = [c for c in classical if c.part_id.split("_")[0] == shape
-                      and np.linalg.norm(c.xy - e.xy) <= CLASSICAL_SAME_PART]
-            wrong = [c for c in rivals if c.part_id != e.part_id and c.conf >= CLASSICAL_VETO_CONF
-                     and not getattr(c, "truncated", False)]
-            if not wrong or any(c.part_id == e.part_id for c in rivals):
-                keep.append(e)
-        return keep
+            near = [c for c in classical if np.linalg.norm(c.xy - e.xy) <= CLASSICAL_SAME_PART]
+            sure = [c for c in near if c.conf >= CLASSICAL_VETO_CONF and not c.truncated]
+            if not resize or not sure or any(c.part_id == e.part_id for c in near):
+                out.append(e)
+                continue
+            c = max(sure, key=lambda x: x.conf)
+            if c.part_id in pids:
+                out.append(c)
+                notes.append(f"classical detector resized {e.part_id} to {c.part_id}")
+            else:
+                notes.append(f"classical detector rejected {e.part_id} (it measures {c.part_id})")
+        if add:
+            for c in classical:
+                if c.part_id not in pids or (whole_only and c.truncated):
+                    continue
+                if all(np.linalg.norm(c.xy - o.xy) > CLASSICAL_SAME_PART for o in out + ests):
+                    out.append(c)
+                    notes.append(f"classical detector supplied {c.part_id}")
+        return out, notes
 
     def calibrate_sides(self, keypoints: dict, fixture, cams: dict[str, Camera], min_conf: float = 0.5,
-                        max_reproj_px: float = 6.0) -> dict[str, Camera]:
+                        max_reproj_px: float = float("inf")) -> dict[str, Camera]:
         """Replace each side camera's nominal pose with this episode's pose, solved (PnP) from the fixture
         keypoints it sees and their 3D positions given the wrist-measured fixture pose."""
         out = dict(cams)
@@ -405,7 +454,7 @@ class Perception:
             if kp is None or name not in cams:
                 continue
             ok = kp[:, 2] >= min_conf
-            if ok.sum() < 6:
+            if ok.sum() < 3:
                 continue
             res = calibrate_camera(P[ok], kp[ok, :2], cams[name])
             if res is not None and res[1] <= max_reproj_px:
