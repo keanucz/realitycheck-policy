@@ -34,6 +34,8 @@ RELEASE_OPENING = 0.4
 RELEASE_MARGIN = 0.15            # the tray release opens at least this far past the held opening (a 60 mm washer
                                  # is held at ~0.43: opening to 0.4 kept it in the hand until the final wait stage)
 STALL_RELEASE = 0.03             # lowering that ends this close to its target lets go anyway
+STALL_STEPS = 10                 # a stall-tolerant stage that gains under STALL_GAIN in this many steps has stalled
+STALL_GAIN = 0.0008
 
 
 @dataclass
@@ -47,6 +49,7 @@ class Stage:
     gripper: float               # 1 open .. 0 closed
     limit: int                   # most steps
     ends_on: str                 # "reached" | "still" | "count"
+    stall_ok: bool = False       # a "reached" stage that stalls within STALL_RELEASE ends "stalled-release" and the plan goes on
 
 
 def tool_rotation(axis_xy, current: np.ndarray) -> np.ndarray:
@@ -78,10 +81,12 @@ class Mover:
         self.flange = kin.model.body("tool0").id
         self.box_ids = [kin.model.body(n).id for n in BOX_BODIES]
         self.after_lift = None   # optional callable(opening) -> bool: False drops the rest (empty grasp)
+        self.stall_from = None   # (step, metres to go) a stall-tolerant stage is measured from
         self.box_holds = 0
 
     def load(self, stages: list[Stage]) -> None:
         self.stages, self.i, self.steps, self.still, self.last_opening = list(stages), 0, 0, 0, None
+        self.stall_from = None
 
     @property
     def done(self) -> bool:
@@ -97,6 +102,7 @@ class Mover:
                          "grip_point": [round(float(v), 4) for v in self.kin.grip_point(self.last_opening or 1.0)]})
         self.i += 1
         self.steps, self.still, self.last_opening = 0, 0, None
+        self.stall_from = None
 
     def _safe(self, q: np.ndarray, dq: np.ndarray, q_cmd: np.ndarray | None) -> np.ndarray:
         """Bound the flange speed implied by the whole command, not just this step's delta.
@@ -152,12 +158,21 @@ class Mover:
             if st.ends_on == "still" and self.still >= GRIPPER_STILL_STEPS:
                 self._finish(dist, "still")
                 continue
+            tolerant = getattr(st, "stall_ok", False)   # bolt_strategies has its own Stage without the field
+            stall_ok = st.name == "lower" or tolerant
+            if tolerant and st.ends_on == "reached" and dist < STALL_RELEASE:
+                # Blocked just short of the target (a bolt tip on the bore's rim): stop pushing and go on.
+                if self.stall_from is None or self.stall_from[1] - dist > STALL_GAIN:
+                    self.stall_from = (self.steps, dist)
+                elif self.steps - self.stall_from[0] >= STALL_STEPS:
+                    self._finish(dist, "stalled-release")
+                    continue
             if self.steps >= st.limit:
-                if st.ends_on == "reached" and not (st.name == "lower" and dist < STALL_RELEASE):
+                if st.ends_on == "reached" and not (stall_ok and dist < STALL_RELEASE):
                     self._finish(dist, "timeout")
                     self.stages = self.stages[: self.i]  # stop: acting on from a wrong pose does harm
                     return None
-                self._finish(dist, "stalled-release" if st.name == "lower" else "count")
+                self._finish(dist, "stalled-release" if stall_ok else "count")
                 continue
             self.steps += 1
             return self._safe(q, dq, q_cmd), st.gripper
