@@ -1,0 +1,5 @@
+{
+  "contract": "v0",
+  "schema_version": 3,
+  "entry_point": "experiments.astra_act_pocket.stand_pose:StandPosePolicy"
+}
