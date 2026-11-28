@@ -16,6 +16,9 @@ SMALL_RE = re.compile(r"\b(small|smaller|smallest|shorter|shortest|thinner|littl
 LARGE_RE = re.compile(r"\b(large|larger|largest|big|bigger|biggest|longer|longest|thicker)\b")
 STAND_RE = re.compile(r"\b(stand|standing|upright|on its head|head down|head-down)\b")
 STACK_RE = re.compile(r"\b(onto|over|around|through|on top of)\b")
+SIZE_BEFORE_RE = re.compile(r"\bm(\d{2})(?:x\d+)?\s+(?:\w+\s+)?$")       # "the M24 bolt", "M33 washer"
+SIZE_AFTER_RE = re.compile(r"^\w+\s+m(\d{2})(?:x\d+)?\b")                  # "bolt m30x100" (drawing names)
+SEAT_SIZE_RE = re.compile(r"\bm(\d{2})\s+(?:hex\s+)?(?:bore|hole|pocket)\b")
 
 
 def _shape(word: str) -> str:
@@ -51,7 +54,12 @@ def parse_goals(text: str) -> list[dict]:
         if m and PART_RE.search(clause[m.end():]):
             on = _shape(PART_RE.search(clause[m.end():]).group(1))
         seat = {"tray": "tray", "hole": "hole", "bore": "hole", "hex pocket": "pocket", "pocket": "pocket"}.get(seat_word)
-        goals.append({"shape": shape, "size": size, "near": near, "seat": seat,
+        mb = SIZE_BEFORE_RE.search(masked[max(prev, pos - 16):pos])
+        ma = SIZE_AFTER_RE.search(masked[pos:pos + 24])
+        size_mm = int((mb or ma).group(1)) if (mb or ma) else None
+        ms = SEAT_SIZE_RE.search(clause)
+        goals.append({"shape": shape, "size": size, "near": near, "seat": seat, "size_mm": size_mm,
+                      "seat_mm": int(ms.group(1)) if ms else None,
                       "pose": "standing" if STAND_RE.search(clause) else None, "on": on, "ordered": ordered})
     # A part named only as the base of a stack ("onto the bolt") is not a goal of its own.
     bases = {g["on"] for g in goals if g["on"]}

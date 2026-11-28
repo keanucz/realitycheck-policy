@@ -17,8 +17,8 @@ from .kinematics import Kinematics
 
 CONTROL_DT = 0.05
 FLANGE_SPEED_CAP = 0.45          # m/s implied by the command lead; the stop is 0.6 m/s on any 5 ms substep
-J1_RANGE = (math.radians(-258 + 3), math.radians(-78 - 3))
-J3_RANGE = (math.radians(-160 + 3), math.radians(-30 - 3))
+J1_RANGE = (math.radians(-258 + 6), math.radians(-78 - 6))
+J3_RANGE = (math.radians(-160 + 8), math.radians(-30 - 8))
 # Safety box on every UR joint origin, robot base frame (contestants/SAFETY.md), with a 2 cm margin.
 BOX_LO = np.array([-0.50, -0.60, -0.20]) + 0.02
 BOX_HI = np.array([0.95, 0.45, np.inf]) - np.array([0.02, 0.02, 0.0])

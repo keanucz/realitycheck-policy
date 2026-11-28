@@ -1,5 +1,5 @@
-# Copied unchanged from keanu/perception@911b090 experiments/strategies/bolt_strategies.py (Keanu's standing and
-# leaning bolt grasps, ported to the rc_v1 strategy interface). Keep in sync with that branch.
+# Copied unchanged from keanu/perception@dbeacaf experiments/strategies/bolt_strategies.py (Keanu's standing and
+# leaning bolt grasps, all three sizes). Keep in sync with that branch.
 """Standing and leaning bolt grasps as Stage lists for the rc_v1 strategy interface. Numpy only.
 
     plan(kin, q, part, seat, fixture) -> list[Stage]
@@ -284,18 +284,21 @@ BLOCK_TOP_Z = 0.115          # fixture drawing
 TRAY_FLOOR_Z = 0.004
 HOLDING = (0.08, 0.95)       # gripper opening between these after closing: something is between the pads
 OVER_PART = 0.03             # pad bottoms this far above the bolt on the way in
-STANDING_GRASP_Z = 0.085     # standing: pad centre height, so the tipped pads stay above a bolt lying there instead
+PAD_WIDTH = 0.027            # the finger pads are 27 mm wide (and 65 mm long: twice kin.pad_half_height() pointing down)
+PAD_BELOW_TIP = 0.004        # standing: the tipped pads' top edge this far under the bolt's tip (85 mm pad centre for an M30x100)
 STANDING_GRASP_TILT = math.radians(55.0)   # standing: tool tipped this far over about its closing axis
 LEAN_GRASP_FRACTION = 0.5    # leaning: pinch this far from the head towards the tip
 LEAN_BACK_OFF = 0.005        # leaning: and this far back from the block the bolt leans on
 TABLE_CLEARANCE = 0.003
+MIN_CARRY_Z = 0.23           # pad centre height of the carry for an M30x100, the only height the in-place turns were run at
 CARRY_CLEARANCE = 0.03       # lowest point of the hanging bolt above the block top during the carry
 RELEASE_TILT = math.radians(55.0)   # let go with the bolt at least this far off vertical: past its tip-over angle
 RELEASE_GAP = 0.008          # and its head this far above the tray floor
 FALL_SLIDE = 0.02            # the bolt ends this much further along its fall than its head was (measured 11, 23, 30 mm)
 RELEASE_OPENING = 0.55       # wider than a bolt held by its shank (0.26) or by its head (0.40)
 RELEASE_STEPS = 25           # the fingers take about 15 steps to open that far, and start slowly
-TIP_STEPS = 3                # the tool is tipped over in this many equal turns, so each IK target is near the last
+TIP_STEPS = 6                # the tool is tipped over in this many equal turns, so each IK target is near the last
+                             # (with 3, the rc_v1 IK stalled on a turn for bolts further out than y = -0.45)
 RIGHT_CAMERA_XY = (1.1212, -0.1976)   # nominal right camera: the default "seen from" for the closing direction
 TRAY_HALF_WIDTH = 0.0475     # fixture drawing: the tray's inner width is 95 mm
 PROBE_Z = BLOCK_TOP_Z + 0.012     # pad centres just above the block top: only the flat lower part of a pad can meet the face
@@ -355,6 +358,23 @@ def _pose_of(part, wanted: str) -> tuple[np.ndarray, np.ndarray, BoltDrawing]:
     return np.asarray(head, float), np.asarray(tip, float), drawing
 
 
+def standing_grasp_z(drawing: BoltDrawing, pad_half_length: float) -> float:
+    """Pad centre height for the tipped pinch on a bolt of this drawing standing on its head.
+
+    The pads' top edge goes just under the tip, so they hold the top of the shank. Tipped
+    STANDING_GRASP_TILT over, a pad reaches `reach` above and below its centre. On a short bolt
+    the pads would come down to the table before their top is under the tip: then they are kept
+    TABLE_CLEARANCE off the table and stand above the tip instead, as long as their middle is
+    still on the shank. A bolt too short for that raises ValueError (pick it another way)."""
+    reach = pad_half_length * math.cos(STANDING_GRASP_TILT) + 0.5 * PAD_WIDTH * math.sin(STANDING_GRASP_TILT)
+    top = drawing.length + drawing.head_height
+    z = max(top - PAD_BELOW_TIP - reach, TABLE_CLEARANCE + reach)
+    if not drawing.head_height < z < top:
+        raise ValueError(f"a standing bolt {top * 1000:.0f} mm tall is too short for the tipped pinch (pads reach {reach * 1000:.0f} mm "
+                         "either side of their middle): use another grasp")
+    return z
+
+
 def standing_grasp(kin, q, part, seen_from=RIGHT_CAMERA_XY) -> dict:
     """Pinch on the top of a standing bolt's shank with the tool tipped 55 degrees about its closing axis.
 
@@ -369,7 +389,7 @@ def standing_grasp(kin, q, part, seen_from=RIGHT_CAMERA_XY) -> dict:
     line_of_sight = head[:2] - np.asarray(seen_from, float)
     across = np.array([-line_of_sight[1], line_of_sight[0]])
     down = tool_rotation(across, kin.rotation())
-    point = at(head, STANDING_GRASP_Z)
+    point = at(head, standing_grasp_z(drawing, kin.pad_half_height()))
     tipped = [rotation_about(down[:, 1], sign * STANDING_GRASP_TILT) @ down for sign in (1.0, -1.0)]
     # the wrist sits behind the grip point, against the approach axis: keep it on the base's side
     rotation = min(tipped, key=lambda option: float(np.linalg.norm((point - 0.2 * option[:, 2])[:2])))
@@ -396,7 +416,9 @@ def _hanging(kin, kind: str, head, tip, drawing, point, down, rotation) -> dict:
     half = kin.pad_half_height()
     return {"kind": kind, "point": point, "down": down, "rotation": rotation, "drawing": drawing,
             "approach_z": float(max(tip[2], head[2]) + OVER_PART + half),
-            "carry_z": float(BLOCK_TOP_Z + point[2] + CARRY_CLEARANCE),   # the bolt hangs as far below the pads as they were off the table
+            # the bolt hangs as far below the pads as they were off the table; never lower than the height the
+            # in-place turns were proven at (short bolts lifted less stalled in "turn-2" with the rc_v1 IK)
+            "carry_z": float(max(BLOCK_TOP_Z + point[2] + CARRY_CLEARANCE, MIN_CARRY_Z)),
             "head_tool": rotation.T @ (head - point), "axis_tool": rotation.T @ axis}
 
 
@@ -463,7 +485,9 @@ def place_stages(grasp: dict, tray_xyz, tray_axis, feel: bool = True) -> list[St
     block until a finger pad meets its face; the release is then centred across the tray from where
     the pad stopped instead of from the camera's estimate of the fixture (the tray is 95 mm wide).
     The creep is a run of two-step "count" stages, each aiming PROBE_STEP beyond where the last one
-    ended, so a blocked arm is only ever pushed PROBE_STEP ahead of itself."""
+    ended. As soon as two of them in a row gain nothing the block has been met: the stages left over
+    stop pushing and move to the release line instead. With a fixture pose from a per-episode
+    calibration the probe is not needed: pass `feel=False`."""
     top, rotation, release = tilted_release(grasp, tray_xyz, tray_axis)
     tray_xy, tray_axis = np.asarray(tray_xyz, float)[:2], np.asarray(tray_axis, float)[:2]
     lifted = at(grasp["point"], grasp["carry_z"])
@@ -474,20 +498,36 @@ def place_stages(grasp: dict, tray_xyz, tray_axis, feel: bool = True) -> list[St
     away = np.array([-tray_axis[1], tray_axis[0]])        # across the tray, from the block towards the outer wall
     touch = 0.5 * grasp["drawing"].diameter + PAD_PAST_SHANK
 
+    def contact(log: list) -> np.ndarray | None:
+        """Grip point (xy) where the probe met the block: the end of the second of two probing stages in
+        a row that gained almost nothing. None while it is still moving freely (one slow stage is the start)."""
+        ends = [np.asarray(entry["grip_point"], float)[:2] for entry in log
+                if entry["stage"] == "drop" or entry["stage"].startswith("probe-")]
+        gains = [float((before - after) @ away) for before, after in zip(ends, ends[1:])]
+        for k in range(1, len(gains)):
+            if gains[k - 1] < PROBE_STOPPED and gains[k] < PROBE_STOPPED:
+                return ends[k + 1]
+        return None
+
     def centred(log: list) -> np.ndarray:
         """The release xy, moved across the tray to its true middle when the probe met the block."""
-        ends = [np.asarray(entry["grip_point"], float)[:2] for entry in log if entry["stage"].startswith("probe-")]
-        if len(ends) < 2 or float((ends[-2] - ends[-1]) @ away) > PROBE_STOPPED:
-            return release[:2]                          # never stopped: nothing was met, keep the estimate
-        shift = float(ends[-1] @ away) - touch + TRAY_HALF_WIDTH - float(tray_xy @ away)
+        met = contact(log)
+        if met is None:
+            return release[:2]                          # nothing was met: keep the estimate
+        shift = float(met @ away) - touch + TRAY_HALF_WIDTH - float(tray_xy @ away)
         return release[:2] + shift * away if abs(shift) <= PROBE_TRUSTED else release[:2]
+
+    def creep(kin, q, log: list) -> np.ndarray:
+        """One more PROBE_STEP towards the block; once it has been met, no further push: head for the release."""
+        if contact(log) is not None:
+            return at(centred(log), PROBE_Z)
+        return at(np.asarray(log[-1]["grip_point"], float)[:2] - PROBE_STEP * away, PROBE_Z)
 
     if feel:
         start = release[:2] + PROBE_STANDOFF * away
         stages += [Stage("carry", at(start, grasp["carry_z"]), top, 0.0, 260, "reached"),
                    Stage("drop", at(start, PROBE_Z), top, 0.0, 120, "reached")]
-        stages += [Stage(f"probe-{i + 1}", lambda kin, q, log: at(np.asarray(log[-1]["grip_point"], float)[:2] - PROBE_STEP * away, PROBE_Z),
-                         top, 0.0, 2, "count") for i in range(PROBE_STAGES)]
+        stages += [Stage(f"probe-{i + 1}", creep, top, 0.0, 2, "count") for i in range(PROBE_STAGES)]
         stages += [Stage("centre", lambda kin, q, log: at(centred(log), PROBE_Z), top, 0.0, 80, "reached")]
     else:
         stages += [Stage("carry", at(release, grasp["carry_z"]), top, 0.0, 260, "reached")]

@@ -52,8 +52,23 @@ def nut_grasp_axis(part) -> np.ndarray:
     return _rot90(n)  # tool_rotation closes across its axis argument, i.e. along the normal
 
 
-def nut_place_stages(kin, q, part, grasp_rot, grasp_point, fixture) -> list[Stage]:
-    seat_name = seat_for(part.part_id)
+def washer_over_hole_stages(kin, q, part, grasp_rot, grasp_point, fixture, seat_name) -> list[Stage]:
+    """A washer lying flat, centred over a bore's mouth (the engine's 'washer in a hole' goal)."""
+    seat = CELL["seats_nominal_world"][seat_name]
+    p = CELL["parts"][part.part_id]
+    thick = max(p.get("thickness") or 0.0, 0.003)
+    mouth = seat_world(seat_name, fixture)
+    c_tool = grasp_rot.T @ (np.r_[part.xy, 0.5 * thick] - grasp_point)
+    gp = np.r_[mouth[:2], seat["top_z"] + 0.5 * thick + 0.003] - grasp_rot @ c_tool
+    hover = np.r_[gp[:2], max(HOVER_Z + 0.04, gp[2] + 0.08)]
+    return [Stage("carry", hover, grasp_rot, 0.0, 240, "reached"),
+            Stage("lower", gp, grasp_rot, 0.0, 110, "reached"),
+            Stage("release", gp, grasp_rot, 1.0, 80, "still"),
+            Stage("retreat", hover, grasp_rot, 1.0, 80, "count")]
+
+
+def nut_place_stages(kin, q, part, grasp_rot, grasp_point, fixture, seat_name=None) -> list[Stage]:
+    seat_name = seat_name or seat_for(part.part_id)
     seat = CELL["seats_nominal_world"][seat_name]
     p = CELL["parts"][part.part_id]
     pocket = seat_world(seat_name, fixture)
@@ -82,10 +97,10 @@ def bolt_pinch(part) -> np.ndarray:
     return origin + BOLT_PINCH_FROM_ORIGIN * np.asarray(part.axis_xy)
 
 
-def bolt_insert_stages(kin, q, part, grasp_rot, grasp_point, fixture) -> list[Stage]:
+def bolt_insert_stages(kin, q, part, grasp_rot, grasp_point, fixture, seat_name=None) -> list[Stage]:
     """Lying bolt already pinched across its shank: turn it head-up over its bore, lower the tip in, let go."""
     p = CELL["parts"][part.part_id]
-    seat_name = seat_for(part.part_id)
+    seat_name = seat_name or seat_for(part.part_id)
     hole = seat_world(seat_name, fixture)
     axis = np.r_[_unit(part.axis_xy), 0.0]            # tip -> head, world
     com_x = p["com"][0]

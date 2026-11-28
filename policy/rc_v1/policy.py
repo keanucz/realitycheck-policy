@@ -24,7 +24,9 @@ except ImportError:  # pragma: no cover
     Policy = object
 
 from . import bolt_strategies as bs
-from .fixture import bolt_insert_stages, bolt_pinch, nut_grasp_axis, nut_place_stages, seat_for
+from . import insert_plan as ip
+from .fixture import (bolt_insert_stages, bolt_pinch, nut_grasp_axis, nut_place_stages, seat_for,
+                      washer_over_hole_stages)
 from .geometry import CELL, fixture_to_world, keypoint_local3, seat_local
 from .instructions import parse_goals
 from .kinematics import Kinematics
@@ -52,7 +54,18 @@ def supported(goal: dict) -> bool:
     if goal.get("pose") or goal.get("on") or goal["shape"] is None:
         return False
     return (goal["seat"] == "tray" or (goal["seat"] == "pocket" and goal["shape"] == "nut")
-            or (goal["seat"] == "hole" and goal["shape"] == "bolt"))
+            or (goal["seat"] == "hole" and goal["shape"] in ("bolt", "washer")))
+
+
+def goal_seat(goal: dict, part_id: str) -> str | None:
+    """The seat a goal names: an explicit size ("the M24 bore") wins, else the part's matching seat."""
+    if goal["seat"] == "hole" and goal.get("seat_mm"):
+        return f"bore_m{goal['seat_mm']}"
+    if goal["seat"] == "pocket" and goal.get("seat_mm"):
+        return f"hex_m{goal['seat_mm']}"
+    if goal["seat"] == "hole" and part_id.startswith("washer"):
+        return "bore_m30"  # an M33 washer lies over the M30 bore's mouth
+    return seat_for(part_id)
 
 
 class EpisodeState:
@@ -102,8 +115,24 @@ class NataliePolicyV1(Policy):
         return {"type": "joint_delta", "values": [round(float(v), 6) for v in dq], "gripper": float(g)}
 
     def _choose(self, goal: dict, views, cams, fixture):
-        ests = [e for pid in KIT_TARGETS[goal["shape"]] for e in self.perc.find_all(pid, views, cams)]
+        pids = KIT_TARGETS[goal["shape"]]
+        if goal.get("size_mm"):  # "the M24 bolt": only that size will do
+            pids = tuple(p for p in pids if f"_m{goal['size_mm']}" in p) or pids
+        # Every view, not just the first one that sees something: a size rule ("the smaller bolt") must
+        # compare all candidates, or a lone decoy seen by the wrist camera gets picked (wrong part = 0).
+        ests = []
+        for cam_name in ("wrist", "right", "left"):
+            if cam_name not in views:
+                continue
+            for pid in pids:
+                for e in self.perc.find_all(pid, {cam_name: views[cam_name]}, cams, order=(cam_name,)):
+                    if all(np.linalg.norm(e.xy - o.xy) > 0.03 or e.part_id != o.part_id for o in ests):
+                        ests.append(e)  # a new part (the wrist camera's estimate wins for duplicates)
         if not ests:
+            return None
+        if goal["size"] in ("small", "large") and len({e.part_id for e in ests}) < 2:
+            # Only one size in view: we cannot tell which is the smaller/larger. Pick nothing rather than
+            # risk the decoy; the goal is skipped and other goals still score.
             return None
         if goal.get("near") == "tray" and fixture is not None:
             tray = fixture_to_world(keypoint_local3("tray"), *fixture)[:2]
@@ -180,13 +209,37 @@ class NataliePolicyV1(Policy):
             skip = None
             if st.fixture is None or st.target is None:
                 skip = f"look failed (fixture={st.fixture is not None}, target={st.target is not None})"
-            elif goal["seat"] == "hole" and (seat_for(st.target.part_id) is None or not st.target.head_known):
-                skip = "bolt head direction unknown"
             if skip:
                 st.notes.append(f"goal {st.gi}: {skip}, skipping")
                 self._next_goal(st)
                 return self._hold()
             st.mover.after_lift = bs.holding
+            if goal["shape"] == "bolt" and goal["seat"] == "hole":
+                # keanucodex's camera-only insertion: a whole pick, turn, insert and retreat plan.
+                tgt = st.target
+                if tgt.head_px is not None:
+                    try:
+                        tgt = bs.with_pose(tgt, bs.classify_bolt_pose(tgt.camera, tgt.head_px, tgt.tip_px,
+                                                                      tgt.part_id, st.fixture))
+                    except ValueError as exc:
+                        st.notes.append(f"goal {st.gi}: bolt pose unclear ({exc}); assuming lying")
+                if getattr(tgt, "pose", None) is None:
+                    tgt.pose = bs.LYING
+                seat_name = goal_seat(goal, tgt.part_id)
+                try:
+                    if seat_name is None or (tgt.pose == bs.LYING and not tgt.head_known and tgt.head_xyz is None):
+                        raise ValueError("no matching bore or no head direction")
+                    seat = fixture_to_world(keypoint_local3(seat_name), *st.fixture)
+                    stages = ip.plan_insert_bolt(self.kin, q, tgt, seat, st.fixture)
+                except ValueError as exc:
+                    st.notes.append(f"goal {st.gi}: insertion declined ({exc}), skipping")
+                    self._next_goal(st)
+                    return self._hold()
+                st.target = tgt
+                st.mover.load(stages)
+                st.notes.append(f"goal {st.gi}: {tgt.pose} {tgt.part_id} insertion plan into {seat_name}")
+                st.phase = "place"
+                return self._act(st, obs)
             if goal["seat"] == "tray" and st.target.part_id.startswith("bolt") and st.target.head_px is not None:
                 try:  # standing or leaning bolt: Keanu's whole pick-and-place plans
                     pose = bs.classify_bolt_pose(st.target.camera, st.target.head_px, st.target.tip_px,
@@ -242,9 +295,14 @@ class NataliePolicyV1(Policy):
                 tray_axis = np.array([c * ax_local[0] - s * ax_local[1], s * ax_local[0] + c * ax_local[1]])
                 stages = place_in_tray_stages(self.kin, q, st.grasp_rot, tray, tray_axis)
             elif goal["seat"] == "pocket":
-                stages = nut_place_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture)
+                stages = nut_place_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                          goal_seat(goal, st.target.part_id))
+            elif goal["shape"] == "washer":
+                stages = washer_over_hole_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                                 goal_seat(goal, st.target.part_id))
             else:
-                stages = bolt_insert_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture)
+                stages = bolt_insert_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                            goal_seat(goal, st.target.part_id))
             st.mover.load(stages)
             st.phase = "place"
 
