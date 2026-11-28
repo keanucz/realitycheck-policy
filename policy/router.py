@@ -95,7 +95,7 @@ PICTURE_VETO = os.environ.get("RC_ROUTER_PICTURE_VETO", "1") == "1"
 #   tray   tika_v3 92.2 vs rc_v1 3c5d42f 84.1 (900:920), level with rc_v1 cand-2048 (90.2): rc_v1
 #   stack  lean_stack (da1ca2d) 9/16 = 44.1 on stack_24/30 0:8 vs rc_v1 final-2048 13dd9b3 1/16 = 7.8 on the same
 #          starts, 0 stops (stack_act 83e402b: 1/16 = 9.9)
-ROUTES = {"ring": ("ring_act",), "stand": ("rc_v1",), "stack": ("lean_stack",), "tray": ("rc_v1",),
+ROUTES = {"ring": ("rc_v1",), "stand": ("rc_v1",), "stack": ("lean_stack",), "tray": ("rc_v1",),
           "m36": ("rc_v1",), "pair": ("rc_v1",), "other": ("rc_v1",)}
 
 

@@ -29,6 +29,7 @@ from . import hidden_ring as hr
 from . import hidden_stack as hk
 from . import hidden_stand as hs
 from . import insert_plan as ip
+from . import ring_look as rl
 from .fixture import (LARGE_NUTS, bolt_insert_stages, bolt_pinch, nut_approach_stages, nut_grasp_axis,
                       nut_lay_flat_stages, nut_pick_stages, nut_place_stages, seat_for,
                       washer_over_hole_stages)
@@ -525,6 +526,9 @@ class NataliePolicyV1(Policy):
             if (SILHOUETTE_POSE and not getattr(st, "plain_stand", False) and st.target is not None
                     and st.target.part_id.startswith("bolt")):
                 st.target = self._silhouette_posed(st, st.target, views, cams)
+            if rl.RING_LOOK and goal["shape"] == "washer" and goal.get("on") == "bolt":
+                # Washer around a standing bolt, wherever the parts are: wrist search, bolt top, then the pick.
+                return rl.begin(self, st, obs, q, views, cams)
             skip = None
             if st.fixture is None or st.target is None:
                 skip = f"look failed (fixture={st.fixture is not None}, target={st.target is not None})"
@@ -659,6 +663,9 @@ class NataliePolicyV1(Policy):
                 st.mover.load(pick_stages(self.kin, q, *self._pinch(goal, st.target))[:1])
             st.phase = "approach"
 
+        if st.phase in ("ring_search", "ring_top"):
+            return rl.step(self, st, obs, q, opening)
+
         if st.phase == "nut_relook":
             a = st.mover.action(q, opening, st.q_cmd)
             if a is not None:
@@ -758,7 +765,11 @@ class NataliePolicyV1(Policy):
             if goal["seat"] == "pocket" and st.target.part_id in LARGE_NUTS and not bs.holding(opening):
                 self._next_goal(st)
                 return self._hold()
-            if goal["seat"] == "tray":
+            if goal.get("ring_axis") is not None:   # washer around a standing bolt (ring_look)
+                stages = rl.after_pick(self, st, q, opening)
+                if stages is None:
+                    return self._act(st, obs) if st.phase == "approach" else self._hold()
+            elif goal["seat"] == "tray":
                 x, y, yaw = st.fixture
                 tray = fixture_to_world(keypoint_local3("tray"), x, y, yaw)[:2]
                 ax_local = seat_local("bore_m24") - seat_local("bore_m30")
@@ -838,6 +849,8 @@ class NataliePolicyV1(Policy):
 
     def _pinch(self, goal: dict, part) -> tuple[np.ndarray, np.ndarray]:
         """Where to close the fingers and the axis to close across."""
+        if goal.get("ring_axis") is not None:
+            return rl.pinch(part, goal["ring_axis"])
         if goal["seat"] == "pocket" and part.part_id.startswith("nut"):
             return np.asarray(part.xy), nut_grasp_axis(part)
         if goal["seat"] == "hole" and part.part_id.startswith("bolt"):
