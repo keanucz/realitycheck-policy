@@ -1,4 +1,4 @@
-# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ cc68846, experiments/modal_rc/goal_graph.py.
+# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ f42a5df, experiments/modal_rc/goal_graph.py.
 # Code unchanged except import paths: modal_rc.* -> relative (policy.tika_v3.*), and
 # rc_engine.embodiment -> .embodiment (rc_engine is not in the judged image; see embodiment.py).
 """Goal graph construction from goal views + natural-language instruction (§1).
@@ -604,6 +604,71 @@ def build_goal_graph(
             return (is_stacked_bolt * 2 + is_base_washer, node.part_cls)
 
         nodes.sort(key=_stack_sort_key)
+
+    # 3b. Instruction names a washer into a hole but goal views missed it: stack it under the bolt
+    if (
+        hints["mentions_washer"]
+        and (hints["mentions_hole"] or hints["mentions_through"])
+        and not hints["mentions_onto_bolt"]
+        and not any(PART_SPECS.get(n.part_cls, {}).get("kind") == "washer" for n in nodes)
+    ):
+        bolt_node = next(
+            (
+                n for n in nodes
+                if PART_SPECS.get(n.part_cls, {}).get("kind") == "bolt"
+                and FIXTURE_SEATS_LOCAL.get(n.seat_id, {}).get("kind") == "hole_vertical"
+            ),
+            None,
+        )
+        washers = [
+            p for p in (movable_cur or cur_parts)
+            if PART_SPECS.get(p.cls_name, {}).get("kind") == "washer"
+            and not _is_on_fixture(fixture_pose, p.pos[:2], margin=0.015)
+        ]
+        washers = [w for w in washers if bolt_node is None or washer_fits_bolt(w.cls_name, bolt_node.part_cls)]
+        if bolt_node is not None and washers:
+            w = max(washers, key=lambda p: float(p.conf))
+            bolt_node.on_part_cls = w.cls_name
+            bolt_node.subtask_place = skill_place(bolt_node.part_cls, bolt_node.seat_id, bolt_node.pose, w.cls_name)
+            nodes.insert(
+                nodes.index(bolt_node),
+                GoalNode(part_cls=w.cls_name, seat_id=bolt_node.seat_id, part_hint_xy=w.pos[:2].copy()),
+            )
+            ordered = True
+
+    # 3c. Washer over a hole and "insert the bolt through it", but goal views missed the bolt
+    wnode = next(
+        (
+            n for n in nodes
+            if PART_SPECS.get(n.part_cls, {}).get("kind") == "washer"
+            and FIXTURE_SEATS_LOCAL.get(n.seat_id, {}).get("kind") == "hole_vertical"
+        ),
+        None,
+    )
+    if (
+        wnode is not None
+        and "bolt" in instruction.lower()
+        and (hints["mentions_through"] or "insert" in instruction.lower())
+        and not any(PART_SPECS.get(n.part_cls, {}).get("kind") == "bolt" for n in nodes)
+    ):
+        bolts = [
+            p for p in (movable_cur or cur_parts)
+            if PART_SPECS.get(p.cls_name, {}).get("kind") == "bolt"
+            and washer_fits_bolt(wnode.part_cls, p.cls_name)
+            and not _is_on_fixture(fixture_pose, p.pos[:2], margin=0.015)
+        ]
+        if bolts:
+            b = max(bolts, key=lambda p: float(p.conf))
+            nodes.insert(
+                nodes.index(wnode) + 1,
+                GoalNode(
+                    part_cls=b.cls_name,
+                    seat_id=wnode.seat_id,
+                    on_part_cls=wnode.part_cls,
+                    part_hint_xy=b.pos[:2].copy(),
+                ),
+            )
+            ordered = True
 
     # 4. Instruction-based fallback if goal views were occluded/empty
     # The instruction is authoritative for washer-onto-bolt: goal-view 3D of an elevated washer is unreliable.

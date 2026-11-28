@@ -139,7 +139,9 @@ def _turn_and_stand(kin, bolt, rotation, seat, geometry) -> list[Stage]:
     def transfer_target(kin, actual_q, log):
         state["bottom"], state["up"] = geometry(log)
         here, _ = path.pose(actual_q, opening)
-        if path.upright(actual_q, opening, state["bottom"], state["up"], floor, STAND_LIFT_Z, 0.) is not None:
+        cached = path.upright(actual_q, opening, state["bottom"], state["up"], floor, STAND_LIFT_Z, 0.)
+        if cached is not None:
+            state["cached_turn"] = (actual_q.copy(), cached)
             return here
         for xy_offset in ((.04, -.12), (-.06, -.11), (.04, .12), (-.08, .08)):
             waypoint = np.r_[floor[:2] + xy_offset, STAND_LIFT_Z]
@@ -154,7 +156,9 @@ def _turn_and_stand(kin, bolt, rotation, seat, geometry) -> list[Stage]:
 
     def turn_point(kin, actual_q, log, index):
         if index == 0:
-            turn = path.upright(actual_q, opening, state["bottom"], state["up"], floor, STAND_LIFT_Z, 0.)
+            ct = state.pop("cached_turn", None)
+            turn = (ct[1] if ct is not None and np.max(np.abs(actual_q - ct[0])) < 2e-3
+                    else path.upright(actual_q, opening, state["bottom"], state["up"], floor, STAND_LIFT_Z, 0.))
             if turn is None:
                 raise ValueError("no safe head-down turn from measured joints")
             end, state["rotation"] = turn

@@ -1,4 +1,4 @@
-# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ cc68846, experiments/modal_rc/vision_ik_v3.py.
+# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ f42a5df, experiments/modal_rc/vision_ik_v3.py.
 # Code unchanged except import paths: modal_rc.* -> relative (policy.tika_v3.*), and
 # rc_engine.embodiment -> .embodiment (rc_engine is not in the judged image; see embodiment.py).
 """Offline camera-only 6-task policy: GoalGraph + Wrist Look-Move-Look + Safe Bounded IK.
@@ -11,6 +11,7 @@ Zero `modal` imports; never branches on hidden `task_id` strings.
 from __future__ import annotations
 
 import math
+import re
 import os
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,13 @@ SAFE_JOINT_HIGH = np.array(
 TOOL0_SPEED_CAP = 0.44  # m/s (a4979fcf protective stop at 0.6 m/s on tool0)
 CLOSED_PAD_OFFSET = 0.1056  # m along gripperframe +Z (closed pad centre)
 LYING_BOLT_HOLD_DEPTH = 0.1295  # measured bolt axis depth along gripperframe +Z after a top-down grasp of a lying bolt
+SAFETY_BOX_PLANES = ((2, -0.20, 1), (1, 0.45, -1), (1, -0.60, 1), (0, -0.50, 1), (0, 0.95, -1))
+SAFETY_BOX_BODIES = ("shoulder_link", "upper_arm_link", "forearm_link", "wrist_1_link", "wrist_2_link", "wrist_3_link", "tool0")
+BOX_GUARD_MARGIN = 0.02
+PRESS_STATES = ("DESCEND_GRASP", "CLOSE_GRIPPER", "DESCEND_PLACE", "DESCEND_PLACE_MID", "OPEN_GRIPPER")
+LEAD_CATCHUP_FRAC = 0.35
+NUT_ON_EDGE_ASPECT = 0.70  # top-down nut outline short/long below this = nut standing on a flat
+LAY_EDGE_NUTS = bool(os.environ.get("RC_LAY_NUT"))
 WASHER_RIM_PINCH_THRESH = 0.30  # washer grasp below this aperture = one finger in the hole (centre ~21 mm off)
 PAD_TIP_OFFSET_CLOSED = 0.1381  # m along gripperframe +Z to lowest fingertip edge when closed
 PAD_TIP_OFFSET_WASHER = 0.1337  # m along gripperframe +Z to lowest fingertip edge at 60 mm OD
@@ -97,6 +105,14 @@ def _horizontal_bolt_rot(approach_yaw: float, x_up: bool = True) -> np.ndarray:
     x_ee = np.array([0.0, 0.0, -1.0], dtype=np.float64)
     z_ee = np.array([math.cos(approach_yaw), math.sin(approach_yaw), 0.0], dtype=np.float64)
     y_ee = np.cross(z_ee, x_ee)
+    return np.column_stack([x_ee, y_ee, z_ee])
+
+
+def _horizontal_nut_rot(approach_yaw: float) -> np.ndarray:
+    """+Z_ee horizontal along `approach_yaw`, +Y_ee (finger opening) vertical: holds an on-edge nut axis-vertical."""
+    z_ee = np.array([math.cos(approach_yaw), math.sin(approach_yaw), 0.0], dtype=np.float64)
+    y_ee = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    x_ee = np.cross(y_ee, z_ee)
     return np.column_stack([x_ee, y_ee, z_ee])
 
 
@@ -140,6 +156,7 @@ class VisionIKPolicyV3(Policy):
         self._grasp_axial_off: float = 0.0
         self._bolt_was_standing: bool = False
         self._laying_flat_step: bool = False
+        self._box_ids: list[int] | None = None
 
         # Planned joint-space waypoints
         self.scan_q: np.ndarray | None = None
@@ -276,6 +293,7 @@ class VisionIKPolicyV3(Policy):
         x_up: bool = True,
         relaxed: bool = False,
         pad_off: float = CLOSED_PAD_OFFSET,
+        nut_axis_vertical: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray] | None:
         """Solve collision-free horizontal-approach IK pair (hover & place) for a vertical bolt.
 
@@ -290,7 +308,7 @@ class VisionIKPolicyV3(Policy):
         pe_tol, re_tol, wz_min = (0.022, 0.18, 0.065) if relaxed else (0.012, 0.10, 0.090)
         for deg in range(-180, 180, 10 if relaxed else 20):
             yaw = math.radians(deg)
-            R = _horizontal_bolt_rot(yaw, x_up=x_up)
+            R = _horizontal_nut_rot(yaw) if nut_axis_vertical else _horizontal_bolt_rot(yaw, x_up=x_up)
             z_dir = R[:, 2]
             ee_hover = hover_pad_pos - pad_off * z_dir
             ee_place = place_pad_pos - pad_off * z_dir
@@ -319,6 +337,14 @@ class VisionIKPolicyV3(Policy):
                 best_res = (q_h, q_p, yaw, R)
 
         return best_res
+
+    def _box_margin_current(self) -> float:
+        """Min signed distance (m) of the arm's joint origins to the safety-box planes at kin.data's pose."""
+        assert self.kin is not None
+        if self._box_ids is None:
+            self._box_ids = [self.kin.model.body(b).id for b in SAFETY_BOX_BODIES]
+        pts = self.kin.data.xpos[self._box_ids]
+        return float(min(float(np.min(sign * (pts[:, ax] - bound))) for ax, bound, sign in SAFETY_BOX_PLANES))
 
     def _clamp_safe_step(
         self,
@@ -352,7 +378,18 @@ class VisionIKPolicyV3(Policy):
         elbow_v = float(np.linalg.norm(self.kin._je[:, self.kin.dofs] @ dq_c)) / CONTROL_DT
         tool0_v = float(np.linalg.norm(self._jt0[:, self.kin.dofs] @ dq_c)) / CONTROL_DT
 
+        if self._box_margin_current() < BOX_GUARD_MARGIN:
+            m_next = self._box_margin_current()
+            d.qpos[self.kin.qadr] = q_start
+            mujoco.mj_kinematics(m, d)
+            if m_next < self._box_margin_current():
+                return np.zeros(6, dtype=np.float64)
+
         tool0_cap = TOOL0_SPEED_CAP * float(np.clip(speed_scale, 0.25, 1.0))
+        q_meas_last = getattr(self, "_q_meas", None)
+        if q_meas_last is not None and self.state not in PRESS_STATES:
+            lead_v = float(np.linalg.norm(self._jt0[:, self.kin.dofs] @ (q_start - q_meas_last))) / CONTROL_DT
+            tool0_cap = max(0.05, tool0_cap - LEAD_CATCHUP_FRAC * lead_v)
         ratio = max(
             tool0_v / tool0_cap,
             tcp_v / TCP_SPEED_CAP,
@@ -450,6 +487,30 @@ class VisionIKPolicyV3(Policy):
                 return True
         return False
 
+    def _relabel_nut_by_size(self, part: Part3D) -> None:
+        """Fix M24/M30/M36 nut class from the wrist-measured across-flats when the goal seat follows the nut's size."""
+        af = getattr(self, "_nut_af_est", None)
+        if af is None:
+            return
+        nuts = [n for n, sp in PART_SPECS.items() if sp.get("kind") == "nut"]
+        best = min(nuts, key=lambda n: abs(af - float(PART_SPECS[n]["across_flats"])))
+        cur_err = abs(af - float(PART_SPECS[part.cls_name]["across_flats"]))
+        best_err = abs(af - float(PART_SPECS[best]["across_flats"]))
+        if os.environ.get("RC_DEBUG_NUT"):
+            print(f"  NUTSIZE af={af * 1000:.1f}mm cls={part.cls_name} best={best}")
+        if best == part.cls_name or cur_err - best_err < 0.003:
+            return
+        if re.search(r"m(24|30|36)\s*nut|nut\W{0,3}m(24|30|36)|(24|30|36)\s*mm\s*nut", self._instruction.lower()):
+            return
+        goal = self._active_goal()
+        old = part.cls_name
+        part.cls_name = best
+        if goal is not None and goal.part_cls == old:
+            goal.part_cls = best
+            if goal.seat_id == PART_SPECS[old].get("default_seat"):
+                goal.seat_id = str(PART_SPECS[best]["default_seat"])
+        print(f"  NUTRELABEL {old}->{best} af={af * 1000:.1f}mm seat={None if goal is None else goal.seat_id}")
+
     def _wrist_refine_part(
         self,
         images_b64: dict[str, str],
@@ -462,18 +523,25 @@ class VisionIKPolicyV3(Policy):
             return prev_part
         dets = self.vision.detect_views({"wrist": images_b64["wrist"]}, conf=0.18)
         parts = self.vision.estimate_parts_3d(dets, q_meas, self.fixture_pose)
-        same = [p for p in parts if p.cls_name == prev_part.cls_name]
+        prev_kind = PART_SPECS[prev_part.cls_name]["kind"]
+        same = [
+            p for p in parts
+            if p.cls_name == prev_part.cls_name or (prev_kind == "nut" and PART_SPECS.get(p.cls_name, {}).get("kind") == "nut")
+        ]
         if not same:
             return prev_part
         refined = min(same, key=lambda p: float(np.linalg.norm(p.pos[:2] - prev_part.pos[:2])))
         if float(np.linalg.norm(refined.pos[:2] - prev_part.pos[:2])) > 0.095:
             return prev_part
+        if prev_kind == "nut" and refined.cls_name != prev_part.cls_name:
+            refined.cls_name = prev_part.cls_name
         if PART_SPECS[refined.cls_name]["kind"] == "nut":
             hex_yaw = self._wrist_nut_flat_yaw(dets.get("wrist", []), q_meas, refined)
             if hex_yaw is not None:
                 if os.environ.get("RC_DEBUG_NUT"):
                     print(f"  NUTYAW {refined.cls_name} pca={refined.yaw:.3f} hex={hex_yaw:.3f}")
                 refined.yaw = hex_yaw
+            self._relabel_nut_by_size(refined)
         # Preserve standing flag from 3-view side-aspect detection (top-down wrist can't see side height)
         if prev_part.standing:
             refined.standing = True
@@ -483,6 +551,8 @@ class VisionIKPolicyV3(Policy):
     def _wrist_nut_flat_yaw(self, wrist_dets: list, q_meas: np.ndarray, part: Part3D) -> float | None:
         """Yaw of a nut flat normal (mod pi/3) from the 6-fold symmetry of its wrist mask outline."""
         assert self.vision is not None
+        self._nut_on_edge = False
+        self._nut_af_est = None
         cam = self.vision.kin.wrist_camera(q_meas)
         z_plane = TABLE_Z + 2.0 * float(PART_SPECS[part.cls_name]["radius_z"])
         best = None
@@ -514,6 +584,14 @@ class VisionIKPolicyV3(Policy):
         if len(xy) < 24:
             return None
         xy = np.asarray(xy)
+        (_, _), (rw, rh), rang = cv2.minAreaRect(xy.astype(np.float32) * 1000.0)
+        self._nut_on_edge = min(rw, rh) < NUT_ON_EDGE_ASPECT * max(rw, rh)
+        short_ang = math.radians(rang) + (0.0 if rw < rh else 0.5 * math.pi)
+        self._nut_axis_yaw = _wrap_angle(short_ang)
+        if not self._nut_on_edge:
+            self._nut_af_est = math.sqrt(2.0 * abs(float(cv2.contourArea(xy.astype(np.float32)))) / math.sqrt(3.0))
+        if os.environ.get("RC_DEBUG_NUT"):
+            print(f"  NUTRECT w={rw:.1f} h={rh:.1f} ang={rang:.1f} on_edge={self._nut_on_edge} axis={self._nut_axis_yaw:.3f}")
         rel = xy - xy.mean(axis=0)
         th = np.arctan2(rel[:, 1], rel[:, 0])
         r = np.linalg.norm(rel, axis=1)
@@ -618,6 +696,7 @@ class VisionIKPolicyV3(Policy):
         self._grasp_axial_off = 0.0
         self._head_in_ee_x = 1.0
         self._hold_depth = CLOSED_PAD_OFFSET
+        self._lay_nut = False
 
         seat_kind = FIXTURE_SEATS_LOCAL.get(goal.seat_id, {}).get("kind", "")
         need_vertical_insert = (kind == "bolt" and seat_kind == "hole_vertical")
@@ -669,6 +748,8 @@ class VisionIKPolicyV3(Policy):
                     TABLE_Z + float(spec["radius_z"]) + CLOSED_PAD_OFFSET + 0.018 - retry_drop,
                     TABLE_Z + PAD_TIP_OFFSET_CLOSED - 0.003,
                 )
+                if float(part.pos[2]) > TABLE_Z + float(spec["radius_z"]) + 0.008:
+                    grasp_ee_z = max(grasp_ee_z, float(part.pos[2]) + CLOSED_PAD_OFFSET + 0.004 - retry_drop)
                 base_fy = _wrap_angle(part.yaw - 0.5 * math.pi)
                 q_above, fy_chosen, pe1, _ = self._solve_top_down_min_yaw(
                     np.array([gx, gy, grasp_ee_z + 0.12], dtype=np.float64),
@@ -688,6 +769,27 @@ class VisionIKPolicyV3(Policy):
                     q_grasp,
                     q_pref=q_above,
                 )
+
+        elif kind == "nut" and LAY_EDGE_NUTS and getattr(self, "_nut_on_edge", False) and goal.seat_id != "tray":
+            self._laying_flat_step = True
+            self._lay_nut = True
+            grasp_ee_z = max(
+                TABLE_Z + 0.5 * float(spec["across_flats"]) + CLOSED_PAD_OFFSET - retry_drop,
+                TABLE_Z + PAD_TIP_OFFSET_CLOSED + 0.006,
+            )
+            q_above, fy_chosen, pe1, _ = self._solve_top_down_min_yaw(
+                np.array([px, py, grasp_ee_z + 0.12], dtype=np.float64),
+                self._nut_axis_yaw,
+                q_cur,
+                sym_period=math.pi,
+            )
+            R_grasp = top_down_rot(fy_chosen)
+            q_grasp, pe2, _ = self._solve_ik_bounded(
+                np.array([px, py, grasp_ee_z], dtype=np.float64), R_grasp, q_above, q_pref=q_above
+            )
+            q_lift, _, _ = self._solve_ik_bounded(
+                np.array([px, py, HIGH_TRANSIT_EE_Z], dtype=np.float64), R_grasp, q_grasp, q_pref=q_above
+            )
 
         elif kind == "nut":
             grasp_ee_z = max(
@@ -750,16 +852,28 @@ class VisionIKPolicyV3(Policy):
 
         # 0. Special recovery: lay a standing bolt flat on a clear table spot before bore insertion
         if self._laying_flat_step:
-            drop_xy = np.array([0.72, -0.26], dtype=np.float64)
-            hover_pad = np.array([drop_xy[0], drop_xy[1], TABLE_Z + 0.14], dtype=np.float64)
-            place_pad = np.array([drop_xy[0], drop_xy[1], TABLE_Z + 0.045], dtype=np.float64)
-            res = self._solve_horizontal_bolt_pair(hover_pad, place_pad, q_cur, x_up=True)
+            res = None
+            tries = (
+                [((0.72, -0.26), 0.045, False)]
+                if not self._lay_nut
+                else [((x, y), z, True) for z in (0.05, 0.07) for (x, y) in ((0.72, -0.26), (0.62, -0.30), (0.78, -0.10), (0.55, -0.35))]
+            )
+            for (dx, dy), dz, rel in tries:
+                hover_pad = np.array([dx, dy, TABLE_Z + 0.14], dtype=np.float64)
+                place_pad = np.array([dx, dy, TABLE_Z + dz], dtype=np.float64)
+                res = self._solve_horizontal_bolt_pair(
+                    hover_pad, place_pad, q_cur, x_up=True, relaxed=rel, nut_axis_vertical=self._lay_nut
+                )
+                if res is not None:
+                    break
             if res is not None:
                 q_h, q_p, _, _ = res
                 self.place_hover_q = q_h
                 self.place_q = q_p
                 self.retract_q = q_cur.copy()
                 return True
+            if os.environ.get("RC_DEBUG_NUT"):
+                print("  LAYFLAT IK failed lay_nut=", self._lay_nut)
             self._laying_flat_step = False
 
         # 1. Washer onto standing bolt (off-fixture, with keepout clearance)
@@ -1012,10 +1126,12 @@ class VisionIKPolicyV3(Policy):
 
         proprio = obs.get("proprio", {})
         q_meas = np.asarray(proprio.get("joint_pos", HOME_Q), dtype=np.float64)
+        self._q_meas = q_meas
         gripper_meas = float(proprio.get("gripper", 1.0))
         images_b64: dict[str, str] = obs.get("images", {})
         goal_b64: dict[str, str] = obs.get("goal", {})
         instruction = str(obs.get("instruction", ""))
+        self._instruction = instruction
 
         # Run YOLO on goal views once per episode
         if self.goal_dets is None and goal_b64:

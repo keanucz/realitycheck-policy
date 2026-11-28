@@ -20,6 +20,7 @@ so convert with image[..., ::-1] (see INTEGRATION.md).
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 
 import cv2
@@ -143,10 +144,17 @@ class Part:
 
 
 # ------------------------------------------------------------------ segmentation
+MAX_BLOBS = 12                    # largest candidate blobs classified per frame (close-up wrist grain cap)
+
+
 def workspace_polygon(camera) -> np.ndarray:
     (x0, x1), (y0, y1) = WORKSPACE
-    corners = np.array([(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)])
-    return camera.project(corners)
+    ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    pts = [ np.r_[(1 - t) * np.array(a) + t * np.array(b), 0.0]
+            for a, b in zip(ring, ring[1:] + ring[:1]) for t in np.linspace(0.0, 1.0, 16, endpoint=False) ]
+    uv = camera.project(np.array(pts))
+    uv = uv[np.isfinite(uv).all(axis=1)]
+    return cv2.convexHull(uv.astype(np.float32)).reshape(-1, 2) if len(uv) >= 3 else np.zeros((0, 2), np.float32)
 
 
 def fixture_outline(hsv: np.ndarray, camera=None, fixture=None) -> np.ndarray | None:
@@ -270,7 +278,10 @@ def find_blobs(image_bgr: np.ndarray, camera, fixture=None) -> list[Blob]:
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
     work = workspace_polygon(camera).astype(np.float32)
     work_mask = np.zeros(hsv.shape[:2], np.uint8)
-    cv2.fillConvexPoly(work_mask, np.round(work).astype(np.int32), 1)
+    if len(work) >= 3:
+        cv2.fillConvexPoly(work_mask, np.clip(np.round(work), -16384, 16384).astype(np.int32), 1)
+    else:
+        return []
     outline = fixture_outline(hsv, camera, fixture)
     fix_mask = None
     if outline is not None:
@@ -285,7 +296,8 @@ def find_blobs(image_bgr: np.ndarray, camera, fixture=None) -> list[Blob]:
         b = _blob(lab, int(label), core, fix_mask)
         if b is not None and cv2.pointPolygonTest(work, (float(b.centre[0]), float(b.centre[1])), False) >= 0:
             blobs.append(b)
-    return blobs
+    blobs.sort(key=lambda b: -int(b.mask.sum()))
+    return blobs[:MAX_BLOBS]
 
 
 # ------------------------------------------------------------------ part models (convex solids as point sets)
@@ -582,7 +594,8 @@ def classify(camera, blob: Blob, fixture=None) -> Part | None:
     return _part(camera, blob, fit, conf, per_class)
 
 
-def find_parts(image_bgr: np.ndarray, camera=None, fixture=None, kit_only: bool = False) -> list[Part]:
+def find_parts(image_bgr: np.ndarray, camera=None, fixture=None, kit_only: bool = False,
+               deadline: float | None = None) -> list[Part]:
     """Every part the classical detector sees in a BGR frame, most confident first.
 
     camera   object with project / ray / to_plane / pos (the calibrated side camera); None = nominal right camera
@@ -592,7 +605,9 @@ def find_parts(image_bgr: np.ndarray, camera=None, fixture=None, kit_only: bool 
     camera = camera if camera is not None else nominal_right_camera()
     image_bgr = np.ascontiguousarray(image_bgr)
     parts = []
-    for blob in find_blobs(image_bgr, camera, fixture):
+    for idx, blob in enumerate(find_blobs(image_bgr, camera, fixture)):
+        if deadline is not None and idx > 0 and time.monotonic() >= deadline:
+            break
         part = classify(camera, blob, fixture)
         if part is not None and (part.in_kit or not kit_only):
             parts.append(part)

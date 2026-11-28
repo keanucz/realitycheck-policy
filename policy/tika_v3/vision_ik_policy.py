@@ -1,4 +1,4 @@
-# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ cc68846, experiments/modal_rc/vision_ik_policy.py.
+# Vendored from tika/realitycheck, branch tikadevin/modal-vla-ik @ f42a5df, experiments/modal_rc/vision_ik_policy.py.
 # Code unchanged except import paths: modal_rc.* -> relative (policy.tika_v3.*), and
 # rc_engine.embodiment -> .embodiment (rc_engine is not in the judged image; see embodiment.py).
 """Offline camera-only Approach 1 policy: YOLO11-seg 3D perception + MuJoCo/Mink IK + FSM.

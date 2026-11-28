@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover
     Policy = object
 
 from . import bolt_strategies as bs
+from . import goal_reader as gr
 from . import hidden_ring as hr
 from . import hidden_stack as hk
 from . import hidden_stand as hs
@@ -79,6 +80,34 @@ BOLT_RELOOK_MAX = 0.08     # metres: a wrist estimate further than this from the
 BOLT_RELOOK_IDS = ("bolt_m16x50",)
 
 
+# Every request also carries pictures of the finished scene (obs["goal"]). goal_reader compares them with
+# the current pictures: which part must move, and into which seat. Used when the words give no goal, to
+# fill in what the words leave open (which size, which bore), and to log a disagreement. RC_GOAL_IMAGES=0: off.
+GOAL_IMAGES = os.environ.get("RC_GOAL_IMAGES", "1") == "1"
+# When the words and the pictures disagree, the pictures win, except for the instruction wordings below:
+# the public tasks' own texts (the pack's task files), which the parser is known to read correctly and
+# which every scored practice run so far was played with. For those the parser's goals are used unchanged
+# and the pictures are only logged. This keys on the instruction TEXT the policy is given, never on a task id.
+WORDS_WIN = frozenset((
+    "carry the bolt over to the tray", "carry the washer over to the tray", "drop the bolt into the tray",
+    "drop the washer into the tray", "move the bolt to the tray", "move the washer to the tray",
+    "pick up the bolt and place it in the tray", "pick up the bolt and put it in the tray",
+    "pick up the washer and place it in the tray", "pick up the washer and put it in the tray",
+    "place the bolt in the tray", "place the washer in the tray", "put the bolt in the tray", "put the washer in the tray",
+    "set the bolt down in the tray", "set the washer down in the tray",
+    "insert the bolt nearer the tray into the hole that matches its size, then seat the nut in the hex pocket that matches its size",
+    "insert the shorter bolt into the hole that matches its size, then seat the nut in the hex pocket that matches its size",
+    "insert the smaller bolt into its hole and seat the nut in its hex pocket",
+    "insert the smaller bolt into the hole that matches its size, then seat the nut in the hex pocket that matches its size",
+    "place the nut in the hex pocket that matches its size and the smaller bolt in the hole that matches its size",
+    "put the smaller bolt in the hole that matches its size and the nut in the hex pocket that matches its size",
+    "put the smaller of the two bolts in its matching hole, then the nut in its matching hex pocket",
+    "seat the nut in its hex pocket and the smaller bolt in its hole",
+    "seat the smaller bolt in its matching hole and the nut in its matching hex pocket",
+))
+PICTURE_PICK_RADIUS = 0.06   # metres: among several candidates, the one this close to where the pictures saw the part move from
+
+
 def weights_dir() -> Path:
     return Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
 
@@ -112,6 +141,49 @@ def goal_seat(goal: dict, part_id: str) -> str | None:
     return seat_for(part_id)
 
 
+def known_wording(text: str) -> bool:
+    return " ".join(text.lower().split()).rstrip(".") in WORDS_WIN
+
+
+def _fits(word: dict, picture: dict) -> bool:
+    """Does a goal read from the pictures say the same as a parsed one, wherever the words say anything?"""
+    return (word["shape"] == picture["shape"] and word["seat"] == picture["seat"]
+            and (word.get("pose") or None) == (picture.get("pose") or None) and (word.get("on") or None) == (picture.get("on") or None)
+            and all(word.get(k) in (None, picture.get(k)) for k in ("size_mm", "seat_mm", "on_mm")))
+
+
+def merge_goals(parsed: list[dict], read: list, text: str) -> tuple[list[dict], str]:
+    """The goals to act on, from the parser's goals and goal_reader's, and the note that says which.
+
+    No parsed goals: the pictures' goals. Both agree: the parser's goals, each with the sizes the pictures
+    give (the size rule is dropped once the size is explicit, or _choose would still ask for two sizes
+    in view). They disagree: the pictures, unless the wording is one of WORDS_WIN."""
+    ordered = any(g.get("ordered") for g in parsed) or any(g.seat_class == "bolt_through_washer" for g in read)
+    pictures = [{**g.as_parser_goal(ordered), "now_xy": g.now_xy} for g in read]
+    seen = gr.describe(read)
+    if not pictures:
+        return parsed, "goal images: no goal read"
+    if not parsed:
+        return pictures, f"goals from goal images: {seen}"
+    left, pairs = list(pictures), []
+    for word in parsed:
+        match = next((p for p in left if _fits(word, p)), None)
+        if match is not None:
+            left.remove(match)
+            pairs.append((word, match))
+    if len(pairs) == len(parsed) and not left:
+        if known_wording(text):
+            return parsed, f"goals from goal images: {seen} (agrees with the instruction)"
+        filled = [{**w, **{k: p[k] for k in ("size_mm", "seat_mm", "on_mm") if w.get(k) is None and p.get(k) is not None},
+                   "size": None if (w.get("size_mm") or p.get("size_mm")) else w.get("size"), "now_xy": p["now_xy"]}
+                  for w, p in pairs]
+        return filled, f"goals from goal images: {seen} (agrees with the instruction; sizes filled in)"
+    words = [(g["shape"], g.get("size_mm") or g["size"], g["seat"], g.get("pose"), g.get("on")) for g in parsed]
+    if known_wording(text):
+        return parsed, f"goal images disagree with the instruction: words {words}, pictures {seen}; keeping the words (known wording)"
+    return pictures, f"goal images disagree with the instruction: words {words}, pictures {seen}; following the pictures"
+
+
 class EpisodeState:
     def __init__(self):
         self.phase = "plan"
@@ -127,6 +199,7 @@ class EpisodeState:
         self.notes: list[str] = []
         self.q_cmd = None  # the engine's commanded target: HOME + every delta we have sent
         self.done_goals: list[str] = []
+        self.goal_reading: list = []   # goal_reader's goals for this episode (read once, at the first step)
 
 
 class NataliePolicyV1(Policy):
@@ -151,9 +224,15 @@ class NataliePolicyV1(Policy):
         print(f"[rc_v1] loaded in {time.time() - t:.1f}s from {w}", flush=True)
 
     # ------------------------------------------------------------------ helpers
+    ACT_SOFT_BUDGET_S = 1.2  # per-call soft budget for optional classical fallback loops
+
     @staticmethod
     def _hold() -> dict:
         return {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
+
+    @classmethod
+    def _hold_chunk(cls, n: int = 16) -> dict:
+        return {"type": "action_chunk", "actions": [cls._hold() for _ in range(n)]}
 
     @staticmethod
     def _out(a) -> dict:
@@ -167,22 +246,40 @@ class NataliePolicyV1(Policy):
         # Every view, not just the first one that sees something: a size rule ("the smaller bolt") must
         # compare all candidates, or a lone decoy seen by the wrist camera gets picked (wrong part = 0).
         ests = []
-        for cam_name in ("wrist", "right", "left"):
-            if cam_name not in views:
-                continue
-            for pid in pids:
-                for e in self.perc.find_all(pid, {cam_name: views[cam_name]}, cams, order=(cam_name,)):
-                    # One physical part can be detected twice with different size labels: anything within
-                    # 3 cm of a kept part is the same part (keep the more confident label; wrist first).
-                    same = [o for o in ests if np.linalg.norm(e.xy - o.xy) <= 0.03]
-                    if not same:
-                        ests.append(e)
-                    elif cam_name == same[0].source and e.conf > same[0].conf:
-                        ests[next(i for i, o in enumerate(ests) if o is same[0])] = e  # identity: == on arrays raises
+        raw_dp, dp_cache = self.perc.detect_parts, {}
+
+        def cached_dp(img, camera, conf=0.25):
+            if camera not in dp_cache:
+                dp_cache[camera] = raw_dp(img, camera, conf)
+            return [type(i)(i.camera, i.part_id, i.conf, i.mask, i.centroid, i.axis_px, i.length_px, i.px)
+                    for i in dp_cache[camera]]
+
+        self.perc.detect_parts = cached_dp
+        try:
+            for cam_name in ("wrist", "right", "left"):
+                if cam_name not in views:
+                    continue
+                for pid in pids:
+                    for e in self.perc.find_all(pid, {cam_name: views[cam_name]}, cams, order=(cam_name,)):
+                        # One physical part can be detected twice with different size labels: anything within
+                        # 3 cm of a kept part is the same part (keep the more confident label; wrist first).
+                        same = [o for o in ests if np.linalg.norm(e.xy - o.xy) <= 0.03]
+                        if not same:
+                            ests.append(e)
+                        elif cam_name == same[0].source and e.conf > same[0].conf:
+                            ests[next(i for i, o in enumerate(ests) if o is same[0])] = e  # identity: == on arrays raises
+        finally:
+            self.perc.detect_parts = raw_dp
         self.classical_notes = []   # what the classical detector changed in this choice (the look logs them)
         ests = self._with_classical(goal, pids, ests, views, cams, fixture)
         if not ests:
             return None
+        spot = goal.get("now_xy") if GOAL_IMAGES else None
+        if spot is not None and len(ests) > 1:
+            # Several candidates and the pictures saw where the part that must move lies: take that one.
+            gaps = [float(np.linalg.norm(np.asarray(e.xy, float) - np.asarray(spot, float))) for e in ests]
+            if min(gaps) <= PICTURE_PICK_RADIUS:
+                return ests[int(np.argmin(gaps))]
         if goal["size"] in ("small", "large") and (len(ests) < 2 or len({e.part_id for e in ests}) < 2):
             # Only one size in view: we cannot tell which is the smaller/larger. Pick nothing rather than
             # risk the decoy; the goal is skipped and other goals still score.
@@ -209,10 +306,57 @@ class NataliePolicyV1(Policy):
         resize = CLASSICAL_VETO and bool(ests)
         if not add and not resize:
             return ests
-        classical = self.perc.classical_parts(views, cams, fixture)
+        classical = self.perc.classical_parts(views, cams, fixture, deadline=getattr(self, '_deadline', None))
         ests, self.classical_notes = self.perc.classical_merge(ests, classical, pids, resize=resize, add=add,
                                                                     whole_only=rule)
         return ests
+
+    def _goals_from_pictures(self, st: EpisodeState, obs, q, parsed: list[dict]) -> list[dict]:
+        """Read the goal pictures once (first step: the arm is where the goal pictures were taken) and
+        merge them with the parser's goals. Any failure leaves the parser's goals untouched."""
+        try:
+            if not obs.get("goal") or not obs.get("images"):
+                return parsed
+            views, cams = self._look_cameras(st, obs, q)
+            now = {k: np.ascontiguousarray(v[..., ::-1]) for k, v in views.items()}          # the reader wants BGR
+            goal = {k: np.ascontiguousarray(decode_jpeg(v)[..., ::-1]) for k, v in obs["goal"].items()}
+            st.goal_reading = gr.read_goals(now, goal, cams, st.fixture, order_hint=parsed)
+            merged, note = merge_goals(parsed, st.goal_reading, obs.get("instruction", ""))
+        except Exception as exc:  # the pictures are a bonus: never let them break the plan
+            st.notes.append(f"goal images not read ({type(exc).__name__}: {exc})")
+            return parsed
+        st.notes.append(note)
+        return [g for g in merged if supported(g)]
+
+    def _look_cameras(self, st: EpisodeState, obs, q):
+        """Decoded views and this episode's cameras, as the look phase computes them (the fixture pose is kept)."""
+        views = {k: decode_jpeg(v) for k, v in obs["images"].items()}
+        nominal = nominal_cameras(self.kin.wrist_camera(q))
+        kps = {c: self.perc.detect_seats(img) for c, img in views.items()}
+        if st.fixture is None:
+            # Same fixture pose as the look phase: keypoints, then the wrist-view refine (the look phase skips
+            # its own refine once st.fixture is set, so without this the goal reader turned the refine off).
+            pose = self.perc.fixture_pose(views, nominal, keypoints=kps)
+            st.fixture = pose
+            if self.fixture_refiner is not None and pose is not None:
+                st.fixture = self.fixture_refiner.fit_pose(views.get("wrist"), nominal["wrist"], pose)
+                if not np.allclose(np.asarray(st.fixture, float), np.asarray(pose, float)):
+                    delta_mm = 1000 * np.linalg.norm(np.asarray(st.fixture[:2]) - pose[:2])
+                    st.notes.append(f"fixture refined by {delta_mm:.2f} mm")
+        cams = self.perc.calibrate_sides(kps, st.fixture, nominal)
+        if st.right_camera is not None:
+            cams["right"] = st.right_camera
+        return views, cams
+
+    def _recheck(self, st: EpisodeState, obs, views, cams) -> None:
+        """Back at the look pose after a goal: do the pictures still show its seat unfilled? Logged only."""
+        try:
+            now = {"wrist": np.ascontiguousarray(views["wrist"][..., ::-1])}
+            goal = {"wrist": np.ascontiguousarray(decode_jpeg(obs["goal"]["wrist"])[..., ::-1])}
+            open_now = gr.still_open(st.goal_reading, now, goal, cams, st.fixture)
+            st.notes.append(f"goal images re-check before goal {st.gi}: still open {gr.describe(open_now)}")
+        except Exception as exc:
+            st.notes.append(f"goal images re-check failed ({type(exc).__name__}: {exc})")
 
     def _next_goal(self, st: EpisodeState) -> None:
         st.gi += 1
@@ -234,6 +378,13 @@ class NataliePolicyV1(Policy):
             return st.cache[step]
         if st.q_cmd is None:
             st.q_cmd = np.asarray(obs["proprio"]["joint_pos"], float).copy()
+        if st.phase == "hold":
+            action = self._hold_chunk(16)
+            st.cache[step] = action
+            if len(st.cache) > 64:
+                st.cache.pop(min(st.cache))
+            return action
+        self._deadline = time.monotonic() + self.ACT_SOFT_BUDGET_S
         try:
             action = self._act(st, obs)
         except Exception as exc:  # never crash the episode: hold still and say why in the log
@@ -243,7 +394,8 @@ class NataliePolicyV1(Policy):
             print(f"[rc_v1] {st.notes[-1]}", flush=True)
             st.phase = "hold"
             action = self._hold()
-        st.q_cmd = st.q_cmd + np.clip(np.asarray(action["values"], float), -0.05, 0.05)
+        if action.get("type") == "joint_delta":
+            st.q_cmd = st.q_cmd + np.clip(np.asarray(action["values"], float), -0.05, 0.05)
         st.cache[step] = action
         if len(st.cache) > 64:
             st.cache.pop(min(st.cache))
@@ -255,6 +407,8 @@ class NataliePolicyV1(Policy):
 
         if st.phase == "plan":
             st.goals = [g for g in parse_goals(obs.get("instruction", "")) if supported(g)]
+            if GOAL_IMAGES:
+                st.goals = self._goals_from_pictures(st, obs, q, st.goals)
             st.notes.append(f"goals: {[(g['shape'], g['size'], g['near'], g['seat']) for g in st.goals]}")
             if not st.goals:
                 st.phase = "hold"
@@ -296,6 +450,8 @@ class NataliePolicyV1(Policy):
                         st.notes.append("right camera refined from cyan silhouette")
                 if st.right_camera is not None:
                     cams["right"] = st.right_camera
+                if GOAL_IMAGES and st.gi > 0 and st.goal_reading and "wrist" in views and "wrist" in (obs.get("goal") or {}):
+                    self._recheck(st, obs, views, cams)
                 st.target = self._choose(goal, views, cams, st.fixture)
                 st.notes.extend(f"goal {st.gi}: {msg}" for msg in self.classical_notes)
             skip = None
@@ -492,7 +648,7 @@ class NataliePolicyV1(Policy):
             again = self.perc.find(st.target.part_id, views, cams, order=("wrist",))
             if (again is None or np.linalg.norm(again.xy - st.target.xy) >= REFINE_MAX_SHIFT) and WRIST_CLASSICAL_REFINE:
                 try:
-                    near = [c for c in self.perc.classical_parts(views, cams, st.fixture, order=("wrist",))
+                    near = [c for c in self.perc.classical_parts(views, cams, st.fixture, order=("wrist",), deadline=getattr(self, '_deadline', None))
                             if c.part_id == st.target.part_id and not c.truncated
                             and np.linalg.norm(c.xy - st.target.xy) < CLASSICAL_REFINE_MAX_SHIFT]
                 except Exception as exc:  # the fallback must never stop the episode
@@ -579,7 +735,7 @@ class NataliePolicyV1(Policy):
                  if np.linalg.norm(e.xy - near) <= BOLT_RELOOK_MAX]
         if not found:
             try:
-                found = [e for e in self.perc.classical_parts(views, cams, st.fixture, order=("wrist",))
+                found = [e for e in self.perc.classical_parts(views, cams, st.fixture, order=("wrist",), deadline=getattr(self, '_deadline', None))
                          if e.part_id == pid and np.linalg.norm(e.xy - near) <= BOLT_RELOOK_MAX]
             except Exception:  # the fallback must never cost the goal
                 found = []

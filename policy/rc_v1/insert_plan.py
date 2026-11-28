@@ -231,7 +231,9 @@ def plan_insert_bolt(kin, q, part, seat, fixture) -> list[Stage]:
         state["tip"] = tip_tool
         state["axis"] = rotation.T @ axis
         here, _ = path.pose(actual_q, opening)
-        if path.upright(actual_q, opening, tip_tool, state["axis"], seat, height, depth) is not None:
+        cached = path.upright(actual_q, opening, tip_tool, state["axis"], seat, height, depth)
+        if cached is not None:
+            state["cached_turn"] = (actual_q.copy(), cached)
             return here
         for xy_offset in ((.04, -.12), (-.06, -.11), (.04, .12)):
             waypoint = np.r_[seat[:2] + xy_offset, height]
@@ -246,7 +248,9 @@ def plan_insert_bolt(kin, q, part, seat, fixture) -> list[Stage]:
 
     def turn_point(kin, actual_q, log, index):
         if index == 0:
-            turn = path.upright(actual_q, opening, state["tip"], state["axis"], seat, height, depth)
+            ct = state.pop("cached_turn", None)
+            turn = (ct[1] if ct is not None and np.max(np.abs(actual_q - ct[0])) < 2e-3
+                    else path.upright(actual_q, opening, state["tip"], state["axis"], seat, height, depth))
             if turn is None:
                 raise ValueError("no safe upright transfer from measured joints")
             end, state["rotation"] = turn

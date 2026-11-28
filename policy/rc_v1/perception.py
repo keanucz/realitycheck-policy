@@ -332,7 +332,7 @@ class Perception:
 
 
     # ------------------------------------------------------------------ classical fallback (no network)
-    def classical_parts(self, views, cams, fixture=None, order=("right",)) -> list:
+    def classical_parts(self, views, cams, fixture=None, order=("right",), deadline: float | None = None) -> list:
         """Every kit part the classical detector sees (fallback_detect: bright metal blobs, size class from a
         metric silhouette fit with the calibrated camera), as PartEstimates like find_all's. Each carries the
         world pose of the fitted model: xy at the part's true height, and for bolts pose, head_xyz, tip_xyz. Right camera
@@ -344,7 +344,7 @@ class Perception:
                 continue
             cam = cams[cam_name]
             bgr = np.ascontiguousarray(views[cam_name][..., ::-1])   # the policy holds RGB frames
-            for p in fd.find_parts(bgr, cam, fixture, kit_only=True):
+            for p in fd.find_parts(bgr, cam, fixture, kit_only=True, deadline=deadline):
                 est = self._classical_estimate(p, cam_name, cam)
                 if est is not None:
                     out.append(est)

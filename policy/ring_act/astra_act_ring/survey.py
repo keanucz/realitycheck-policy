@@ -1,6 +1,7 @@
 # Vendored from jooncodex's ring ACT candidate (team release jooncodex-ring-act-c3d42e5, source commit
 # c3d42e5 on jooncodex/astra-act-ring), code/experiments/astra_act_ring/survey.py. Code unchanged except import paths:
-# experiments.astra_act.* -> relative (policy.ring_act.astra_act.*).
+# experiments.astra_act.* -> relative (policy.ring_act.astra_act.*). survey.py: record() (training only) guards its
+# rc_engine / scenes imports with try/except ImportError.
 """A repeatable wrist-camera view and pinhole projection for millimetre-scale targets."""
 
 import argparse
@@ -60,9 +61,12 @@ class Survey:
 def record(args):
     import base64
 
-    from rc_engine.schema import _jpeg_b64
+    try:  # training-data recorder only: rc_engine and scenes.py are not in the judged image (router note)
+        from rc_engine.schema import _jpeg_b64
 
-    from .scenes import env_for
+        from .scenes import env_for
+    except ImportError as exc:
+        raise RuntimeError("Survey record() needs rc_engine and scenes.py (training only)") from exc
 
     env = env_for(args.task)
     camera = Survey()
