@@ -57,6 +57,8 @@ CLASSICAL_FALLBACK = True   # the network's parts cannot satisfy the goal: add t
 FIXTURE_REFINE = os.environ.get("RC_FIXTURE_REFINE", "1") == "1"
 CLASSICAL_VETO = os.environ.get("RC_CLASSICAL_VETO", "0") == "1"
 CLASSICAL_POSE = True       # a bolt the classical detector found keeps its fitted pose and 3D head and tip
+# Pose fix (P1): a bolt the network found also takes pose, head and tip from the silhouette fit of the same bolt.
+SILHOUETTE_POSE = os.environ.get("RC_SILHOUETTE_POSE", "1") == "1"
 
 
 def bolt_posed(part, fixture):
@@ -66,6 +68,9 @@ def bolt_posed(part, fixture):
     if (CLASSICAL_POSE and getattr(part, "detector", "network") == "classical" and part.pose is not None
             and part.head_xyz is not None and part.tip_xyz is not None):
         return part
+    if (getattr(part, "pose_source", "mask") == "silhouette" and part.pose is not None
+            and part.head_xyz is not None and part.tip_xyz is not None):
+        return part   # pose fix (P1): the silhouette fit already gave this network bolt its pose
     return bs.with_pose(part, bs.classify_bolt_pose(part.camera, part.head_px, part.tip_px, part.part_id, fixture))
 
 # A large nut's pose is checked from above before the pick (RC_NUT_EDGE_LOOK=0 turns it off).
@@ -454,6 +459,8 @@ class NataliePolicyV1(Policy):
                     self._recheck(st, obs, views, cams)
                 st.target = self._choose(goal, views, cams, st.fixture)
                 st.notes.extend(f"goal {st.gi}: {msg}" for msg in self.classical_notes)
+            if SILHOUETTE_POSE and st.target is not None and st.target.part_id.startswith("bolt"):
+                st.target = self._silhouette_posed(st, st.target, views, cams)
             skip = None
             if st.fixture is None or st.target is None:
                 skip = f"look failed (fixture={st.fixture is not None}, target={st.target is not None})"
@@ -716,10 +723,28 @@ class NataliePolicyV1(Policy):
                 return self._act(st, obs)
         return self._hold()
 
+    def _silhouette_posed(self, st: EpisodeState, part, views, cams):
+        """Pose fix (P1): the bolt with pose, head and tip from the classical silhouette fit of the same bolt,
+        noted in the log; unchanged (the mask rule then decides, as before) when no confident fit matches."""
+        if getattr(part, "detector", "network") == "classical" or getattr(part, "pose_source", "mask") == "silhouette":
+            return part
+        try:
+            fits, notes = self.perc.silhouette_fits(views, cams, st.fixture)
+            posed, note = self.perc.silhouette_pose(part, fits, st.fixture)
+        except Exception as exc:   # an improvement only: never let it cost the goal
+            st.notes.append(f"goal {st.gi}: silhouette pose failed ({type(exc).__name__}: {exc}); mask rule used")
+            return part
+        st.notes.extend(f"goal {st.gi}: {n}" for n in notes)
+        st.notes.append(f"goal {st.gi}: {note}" if note else
+                        f"goal {st.gi}: no confident silhouette fit for {part.part_id}; pose from the mask rule")
+        return posed
+
     @staticmethod
     def _side_pose(st: EpisodeState):
         """The pose the earlier (side camera) estimate gives the target bolt, or None when unclear."""
         tgt = st.target
+        if getattr(tgt, "pose_source", "mask") == "silhouette":
+            return tgt.pose   # pose fix (P1): the silhouette fit's pose decides whether a wrist re-look is safe
         if tgt.head_px is None or tgt.camera is None:
             return None
         try:

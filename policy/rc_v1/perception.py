@@ -26,6 +26,12 @@ SIDE_WEIGHT = 0.15  # side-camera evidence counts this much against one wrist me
 CLASSICAL_MIN_CONF = 0.30    # classical fallback: silhouette-fit confidence a part needs to be offered
 CLASSICAL_VETO_CONF = 0.60   # ... and to overrule the network's size label for the same physical part
 CLASSICAL_SAME_PART = 0.03   # metres: a network and a classical estimate this close are one part
+# Pose fix (P1): every bolt takes its resting pose, head and tip from the classical silhouette fit of the same
+# physical bolt when that fit is confident; the mask-percentile rule in `orient` is only the fallback.
+SILHOUETTE_POSE_MIN_CONF = 0.30   # the fit's confidence needed before its pose replaces the mask rule
+SILHOUETTE_WRIST_MIN_CONF = 0.60  # ... and for the wrist view to be preferred over the right view
+SILHOUETTE_SAME_VIEW_PX = 4.0     # pixels: the fitted bolt's middle must fall this close to the network's mask
+SILHOUETTE_OTHER_VIEW_PX = 12.0   # ... when the fit comes from another camera (side calibration is about 5 mm)
 
 
 def decode_jpeg(b64: str) -> np.ndarray:
@@ -64,6 +70,8 @@ class PartEstimate:
     seen_from: np.ndarray | None = None  # that camera's world xy
     detector: str = "network"           # "classical" when fallback_detect found it (no network involved)
     truncated: bool = False             # classical only: the part is cut by the image border (size less sure)
+    mask: np.ndarray | None = None      # the detection's pixels in its own view (bool HxW)
+    pose_source: str = "mask"           # bolts: "silhouette" when pose, head and tip come from the silhouette fit
 
 
 def part_rest_height(part_id: str) -> float:
@@ -254,6 +262,7 @@ class Perception:
         """Bolts: point axis_xy at the head (the wider end of the mask). Nuts: yaw of a flat normal, from
         the hexagon outline cast onto the nut's top plane (6-fold angle of the contour about its centre)."""
         p = CELL["parts"][inst.part_id]
+        est.mask = inst.mask
         ys, xs = np.nonzero(inst.mask)
         pts = np.stack([xs, ys], 1).astype(float)
         if p["shape"] == "bolt":
@@ -374,6 +383,103 @@ class Perception:
         _, _, vt = np.linalg.svd(w - w.mean(0), full_matrices=False)
         long = vt[0] / np.linalg.norm(vt[0])
         return np.asarray(p.xy, float), np.array([-long[1], long[0]])
+
+    # ------------------------------------------------------------------ pose fix (P1): silhouette fit for every bolt
+    def silhouette_fits(self, views, cams, fixture=None, order=("wrist", "right")) -> tuple[list, list]:
+        """Every bolt the classical silhouette fit sees whole and with confidence, as (camera name, camera,
+        fallback_detect.Part), and a note for every view that could not be fitted."""
+        from . import fallback_detect as fd
+        fits, notes = [], []
+        for cam_name in order:
+            if cam_name not in views or cam_name not in cams:
+                continue
+            bgr = np.ascontiguousarray(views[cam_name][..., ::-1])   # the policy holds RGB frames
+            try:
+                parts = fd.find_parts(bgr, cams[cam_name], fixture, kit_only=True)
+            except Exception as exc:   # the fit is an improvement, never a reason to lose the goal
+                notes.append(f"silhouette fit failed in the {cam_name} view ({type(exc).__name__}: {exc})")
+                continue
+            fits.extend((cam_name, cams[cam_name], p) for p in parts
+                        if p.kind == "bolt" and p.head_xyz is not None and p.tip_xyz is not None
+                        and not p.truncated and p.conf >= SILHOUETTE_POSE_MIN_CONF)
+        return fits, notes
+
+    @staticmethod
+    def _fit_gap_px(est: "PartEstimate", p) -> float:
+        """Pixels between the fitted bolt's middle, seen through the estimate's own camera, and its mask."""
+        if est.mask is None or est.camera is None:
+            return float("inf")
+        uv = np.asarray(est.camera.project(0.5 * (np.asarray(p.head_xyz, float) + np.asarray(p.tip_xyz, float))), float)
+        ys, xs = np.nonzero(est.mask)
+        if len(xs) == 0 or not np.all(np.isfinite(uv)):
+            return float("inf")
+        return float(np.sqrt(((xs - uv[0]) ** 2 + (ys - uv[1]) ** 2).min()))
+
+    def silhouette_pose(self, est: "PartEstimate", fits: list, fixture=None) -> tuple["PartEstimate", str | None]:
+        """`est` (a bolt) with resting pose, head and tip taken from the silhouette fit of the same physical
+        bolt, and the note that says so; (est, None) unchanged when no confident fit matches it.
+
+        Same bolt: the fitted model's middle, projected into the estimate's own view, falls on its mask. The
+        wrist view (exact camera) is preferred when its fit is confident, else the right view. A confident
+        standing or leaning fit in either view is never replaced by a lying one. The part id stays the
+        network's: when the fit measured another size, only its pose label and its head and tip pixels are
+        used and the 3D points are rebuilt with this part's drawing."""
+        import copy
+        from . import bolt_strategies as bs
+        if est.part_id not in bs.DRAWINGS or est.pose_source == "silhouette" or est.detector == "classical":
+            return est, None
+        matched = {}
+        for cam_name, cam, p in fits:
+            gap = self._fit_gap_px(est, p)
+            limit = SILHOUETTE_SAME_VIEW_PX if cam_name == est.source else SILHOUETTE_OTHER_VIEW_PX
+            if gap <= limit and (cam_name not in matched or gap < matched[cam_name][0]):
+                matched[cam_name] = (gap, cam, p)
+        if not matched:
+            return est, None
+        wrist, right = matched.get("wrist"), matched.get("right")
+        name = "wrist" if wrist is not None and (right is None or wrist[2].conf >= SILHOUETTE_WRIST_MIN_CONF) else "right"
+        other = right if name == "wrist" else wrist
+        _, cam, p = matched[name]
+        upright = (bs.STANDING, bs.LEANING)
+        if (p.pose == bs.LYING and other is not None and other[2].pose in upright
+                and other[2].conf >= SILHOUETTE_WRIST_MIN_CONF and bs.LYING not in other[2].alternatives):
+            name, (_, cam, p) = ("right" if name == "wrist" else "wrist"), other   # never downgrade to lying
+        head_px, tip_px = np.asarray(p.head_px, float), np.asarray(p.tip_px, float)
+        if p.part_id == est.part_id:
+            head, tip = np.asarray(p.head_xyz, float), np.asarray(p.tip_xyz, float)
+        else:
+            try:
+                head, tip = self._rebuild_pose(cam, head_px, tip_px, bs.DRAWINGS[est.part_id], p.pose)
+            except ValueError:
+                return est, None
+        out = copy.copy(est)
+        out.pose, out.alternatives, out.pose_source = p.pose, tuple(p.alternatives), "silhouette"
+        out.head_xyz, out.tip_xyz, out.head_px, out.tip_px = head, tip, head_px, tip_px
+        out.camera, out.seen_from = cam, np.asarray(cam.pos[:2], float)
+        level = (head - tip)[:2]
+        if np.linalg.norm(level) > 0.005:      # a standing bolt has no direction on the table
+            out.axis_xy, out.head_known = level / np.linalg.norm(level), True
+        if p.pose in upright:                  # the network cast its mask onto the lying height: wrong for these
+            out.xy = np.asarray(p.xy, float) if p.part_id == est.part_id else 0.5 * (head + tip)[:2]
+        sized = "" if p.part_id == est.part_id else f", fit measured {p.part_id}, drawing of {est.part_id} used"
+        return out, f"bolt pose from silhouette fit: {p.pose} ({name} view, conf {p.conf:.2f}{sized})"
+
+    @staticmethod
+    def _rebuild_pose(cam, head_px, tip_px, drawing, pose: str) -> tuple[np.ndarray, np.ndarray]:
+        """World head and tip of a bolt of `drawing` in resting pose `pose` from its two pixels."""
+        from . import bolt_strategies as bs
+        if pose == bs.STANDING:
+            head, tip = bs._cut(cam, head_px, tip_px, drawing, 0.0, 0.0)
+            xy = 0.5 * (np.asarray(head)[:2] + np.asarray(tip)[:2])
+            return np.r_[xy, head[2]], np.r_[xy, tip[2]]
+        if pose == bs.LEANING:
+            lean = bs.solve_lean(cam, head_px, tip_px, drawing, 0.0)
+            if lean is None or lean[1] > bs.LEAN_FIT:
+                raise ValueError("no lean of this drawing fits the pixels")
+            head, tip = bs._cut(cam, head_px, tip_px, drawing, lean[0], 0.0)
+            return np.asarray(head, float), np.asarray(tip, float)
+        head_z, tip_z = drawing.lying_heights
+        return np.asarray(bs.cut(cam, head_px, head_z), float), np.asarray(bs.cut(cam, tip_px, tip_z), float)
 
     def _classical_estimate(self, p, cam_name: str, cam: Camera):
         ys, xs = np.nonzero(p.mask)
