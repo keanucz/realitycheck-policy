@@ -1,8 +1,9 @@
-"""natalie's camera-only policy, v1: tray placements (bolt or washer lying flat).
+"""natalie's camera-only policy: instruction -> goals -> look -> pick -> place, one goal after another.
 
-Each step: read the instruction, look (YOLO part detector + fixture seat keypoints), turn pixels into
-world points with the exact wrist camera (side cameras as fallback), then pick and place with the
-staged mover. Anything v1 cannot do yet holds still (safe, scores partial progress at most).
+Each goal: look (YOLO part detector + fixture seat keypoints; 3D from the exact wrist camera, side cameras
+calibrated per episode), approach, re-look with the wrist camera from above, pick, then place by seat:
+tray, the part's matching hex pocket (nut) or its matching hole (bolt). Between goals the arm returns to the
+home look pose. Goals it cannot do yet are skipped; anything unexpected holds still (never crashes).
 
 Weights (the Hugging Face snapshot mounted at /weights, RC_WEIGHTS_DIR):
   rc_v1/part_seg.pt      YOLO11s-seg, 14 classes (fixture + every kit part)
@@ -11,7 +12,6 @@ Weights (the Hugging Face snapshot mounted at /weights, RC_WEIGHTS_DIR):
 from __future__ import annotations
 
 import os
-import re
 import time
 from pathlib import Path
 from typing import Any
@@ -23,10 +23,13 @@ try:  # the judged image and the starter both provide rc_sdk; keep the class usa
 except ImportError:  # pragma: no cover
     Policy = object
 
+from . import bolt_strategies as bs
+from .fixture import bolt_insert_stages, bolt_pinch, nut_grasp_axis, nut_place_stages, seat_for
 from .geometry import CELL, fixture_to_world, keypoint_local3, seat_local
+from .instructions import parse_goals
 from .kinematics import Kinematics
 from .perception import Perception, decode_jpeg, nominal_cameras
-from .strategy import HOVER_Z, Mover, pick_stages, place_in_tray_stages
+from .strategy import Mover, Stage, pick_stages, place_in_tray_stages
 
 KIT_TARGETS = {"bolt": ("bolt_m16x50", "bolt_m24x70", "bolt_m30x100"),
                "nut": ("nut_m24", "nut_m30", "nut_m36"),
@@ -40,25 +43,32 @@ def weights_dir() -> Path:
 
 
 def parse_instruction(text: str) -> dict:
-    """Which part shape, which size rule and which kind of seat the instruction asks for (v1: one goal)."""
-    t = text.lower()
-    shape = "washer" if "washer" in t else "nut" if re.search(r"\bnuts?\b", t) else "bolt" if "bolt" in t else None
-    size = "small" if re.search(r"small|smaller|smallest|shorter", t) else \
-           "large" if re.search(r"large|larger|largest|bigger|biggest|longer", t) else None
-    seat = "tray" if "tray" in t else "hole" if "hole" in t or "bore" in t else "pocket" if "pocket" in t else None
-    return {"shape": shape, "size": size, "seat": seat}
+    """First goal only (kept for older tools); the policy uses parse_goals."""
+    goals = parse_goals(text)
+    return goals[0] if goals else {"shape": None, "size": None, "seat": None}
+
+
+def supported(goal: dict) -> bool:
+    if goal.get("pose") or goal.get("on") or goal["shape"] is None:
+        return False
+    return (goal["seat"] == "tray" or (goal["seat"] == "pocket" and goal["shape"] == "nut")
+            or (goal["seat"] == "hole" and goal["shape"] == "bolt"))
 
 
 class EpisodeState:
     def __init__(self):
-        self.phase = "look"
+        self.phase = "plan"
+        self.goals: list[dict] = []
+        self.gi = 0
         self.mover: Mover | None = None
-        self.goal: dict = {}
         self.target = None
         self.fixture = None
         self.grasp_rot = None
+        self.grasp_point = None
         self.cache: dict[int, dict] = {}
         self.notes: list[str] = []
+        self.q_cmd = None  # the engine's commanded target: HOME + every delta we have sent
+        self.done_goals: list[str] = []
 
 
 class NataliePolicyV1(Policy):
@@ -74,6 +84,8 @@ class NataliePolicyV1(Policy):
         self.kin = Kinematics()
         self.perc = Perception(str(w / "part_seg.pt"), str(w / "fixture_pose.pt") if (w / "fixture_pose.pt").exists() else None)
         self.episodes: dict[str, EpisodeState] = {}
+        self.kin.set_joints(np.asarray(CELL["home_q"]))
+        self.home_point, self.home_rot = self.kin.grip_point(1.0), self.kin.rotation()
         dummy = np.zeros((360, 640, 3), np.uint8)  # warm the models once
         self.perc.detect_parts(dummy, "wrist")
         self.perc.detect_seats(dummy)
@@ -84,21 +96,33 @@ class NataliePolicyV1(Policy):
     def _hold() -> dict:
         return {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
 
-    def _views(self, obs) -> dict[str, np.ndarray]:
-        return {k: decode_jpeg(v) for k, v in obs["images"].items()}
+    @staticmethod
+    def _out(a) -> dict:
+        dq, g = a
+        return {"type": "joint_delta", "values": [round(float(v), 6) for v in dq], "gripper": float(g)}
 
-    def _choose(self, goal: dict, views, cams):
-        shape = goal["shape"]
-        if shape is None:
-            return None
-        ests = [e for pid in KIT_TARGETS[shape] if (e := self.perc.find(pid, views, cams)) is not None]
+    def _choose(self, goal: dict, views, cams, fixture):
+        ests = [e for pid in KIT_TARGETS[goal["shape"]] for e in self.perc.find_all(pid, views, cams)]
         if not ests:
             return None
+        if goal.get("near") == "tray" and fixture is not None:
+            tray = fixture_to_world(keypoint_local3("tray"), *fixture)[:2]
+            return min(ests, key=lambda e: np.linalg.norm(e.xy - tray))
+        if goal.get("near") == "robot":
+            return min(ests, key=lambda e: np.linalg.norm(e.xy))
         if goal["size"] == "small":
-            return min(ests, key=lambda e: SIZE[e.part_id])
+            return min(ests, key=lambda e: (SIZE[e.part_id], -e.conf))
         if goal["size"] == "large":
-            return max(ests, key=lambda e: SIZE[e.part_id])
+            return max(ests, key=lambda e: (SIZE[e.part_id], e.conf))
         return max(ests, key=lambda e: e.conf)
+
+    def _next_goal(self, st: EpisodeState) -> None:
+        st.gi += 1
+        if st.gi >= len(st.goals):
+            st.phase = "hold"
+            return
+        st.mover.load([Stage("home", self.home_point, self.home_rot, 1.0, 220, "reached")])
+        st.phase = "go_look"
 
     # ------------------------------------------------------------------ the step
     def act(self, obs: dict[str, Any]) -> dict[str, Any]:
@@ -110,6 +134,8 @@ class NataliePolicyV1(Policy):
                 self.episodes.pop(next(iter(self.episodes)))
         if step in st.cache:  # a repeated request for a step already answered
             return st.cache[step]
+        if st.q_cmd is None:
+            st.q_cmd = np.asarray(obs["proprio"]["joint_pos"], float).copy()
         try:
             action = self._act(st, obs)
         except Exception as exc:  # never crash the episode: hold still and say why in the log
@@ -117,6 +143,7 @@ class NataliePolicyV1(Policy):
             print(f"[rc_v1] {st.notes[-1]}", flush=True)
             st.phase = "hold"
             action = self._hold()
+        st.q_cmd = st.q_cmd + np.clip(np.asarray(action["values"], float), -0.05, 0.05)
         st.cache[step] = action
         if len(st.cache) > 64:
             st.cache.pop(min(st.cache))
@@ -126,65 +153,115 @@ class NataliePolicyV1(Policy):
         prop = obs["proprio"]
         q, opening = np.asarray(prop["joint_pos"], float), float(prop["gripper"])
 
-        if st.phase == "look":
-            st.goal = parse_instruction(obs.get("instruction", ""))
-            if st.goal["seat"] != "tray":
+        if st.phase == "plan":
+            st.goals = [g for g in parse_goals(obs.get("instruction", "")) if supported(g)]
+            st.notes.append(f"goals: {[(g['shape'], g['size'], g['near'], g['seat']) for g in st.goals]}")
+            if not st.goals:
                 st.phase = "hold"
-                st.notes.append(f"v1 handles tray goals only: {st.goal}")
-                return self._hold()
-            views = self._views(obs)
-            nominal = nominal_cameras(self.kin.wrist_camera(q))
-            kps = {c: self.perc.detect_seats(img) for c, img in views.items()}
-            st.fixture = self.perc.fixture_pose(views, nominal, keypoints=kps)
-            cams = self.perc.calibrate_sides(kps, st.fixture, nominal)  # side cameras: this episode's real pose
-            st.notes.append("calibrated: " + ",".join(c for c in ("left", "right") if cams[c] is not nominal[c]))
-            st.target = self._choose(st.goal, views, cams)
-            if st.fixture is None or st.target is None:
-                st.phase = "hold"
-                st.notes.append(f"look failed: fixture={st.fixture} target={st.target}")
                 return self._hold()
             st.mover = Mover(self.kin)
-            st.mover.load(pick_stages(self.kin, q, st.target.xy, st.target.axis_xy)[:1])  # approach first
+            st.phase = "look"
+
+        if st.phase == "go_look":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            st.phase = "look"
+
+        if st.phase == "look":
+            goal = st.goals[st.gi]
+            views = {k: decode_jpeg(v) for k, v in obs["images"].items()}
+            nominal = nominal_cameras(self.kin.wrist_camera(q))
+            kps = {c: self.perc.detect_seats(img) for c, img in views.items()}
+            if st.fixture is None:
+                st.fixture = self.perc.fixture_pose(views, nominal, keypoints=kps)
+            cams = self.perc.calibrate_sides(kps, st.fixture, nominal)
+            st.target = self._choose(goal, views, cams, st.fixture)
+            skip = None
+            if st.fixture is None or st.target is None:
+                skip = f"look failed (fixture={st.fixture is not None}, target={st.target is not None})"
+            elif goal["seat"] == "hole" and (seat_for(st.target.part_id) is None or not st.target.head_known):
+                skip = "bolt head direction unknown"
+            if skip:
+                st.notes.append(f"goal {st.gi}: {skip}, skipping")
+                self._next_goal(st)
+                return self._hold()
+            st.mover.after_lift = bs.holding
+            if goal["seat"] == "tray" and st.target.part_id.startswith("bolt") and st.target.head_px is not None:
+                try:  # standing or leaning bolt: Keanu's whole pick-and-place plans
+                    pose = bs.classify_bolt_pose(st.target.camera, st.target.head_px, st.target.tip_px,
+                                                 st.target.part_id, st.fixture)
+                    st.target = bs.with_pose(st.target, pose)
+                except ValueError as exc:
+                    st.notes.append(f"goal {st.gi}: bolt pose unclear ({exc}); treating as lying")
+                pose = getattr(st.target, "pose", None)
+                if pose in (bs.STANDING, bs.LEANING):
+                    tray = fixture_to_world(keypoint_local3("tray"), *st.fixture)
+                    plan = bs.plan_standing_bolt if pose == bs.STANDING else bs.plan_leaning_bolt
+                    st.mover.load(plan(self.kin, q, st.target, tray, st.fixture, feel=False))
+                    st.notes.append(f"goal {st.gi}: {pose} bolt plan")
+                    st.phase = "place"
+                    return self._act(st, obs)
+            st.mover.load(pick_stages(self.kin, q, *self._pinch(goal, st.target))[:1])
             st.phase = "approach"
 
         if st.phase == "approach":
-            a = st.mover.action(q, opening)
+            a = st.mover.action(q, opening, st.q_cmd)
             if a is not None:
                 return self._out(a)
-            # Above the part: look again with the wrist camera (exact pose) and refine the grasp.
+            goal = st.goals[st.gi]
             views = {"wrist": decode_jpeg(obs["images"]["wrist"])}
             cams = {"wrist": self.kin.wrist_camera(q)}
             again = self.perc.find(st.target.part_id, views, cams, order=("wrist",))
             if again is not None and np.linalg.norm(again.xy - st.target.xy) < REFINE_MAX_SHIFT:
-                st.notes.append(f"refined pinch by {np.linalg.norm(again.xy - st.target.xy) * 1000:.0f} mm")
+                if st.target.head_known and not again.head_known:  # keep the head direction we already had
+                    again.axis_xy = st.target.axis_xy if again.axis_xy @ st.target.axis_xy >= 0 else -again.axis_xy
+                    again.head_known = True
+                if again.flat_yaw is None:
+                    again.flat_yaw = st.target.flat_yaw
+                st.notes.append(f"goal {st.gi}: refined by {np.linalg.norm(again.xy - st.target.xy) * 1000:.0f} mm")
                 st.target = again
-            stages = pick_stages(self.kin, q, st.target.xy, st.target.axis_xy)[1:]
-            st.grasp_rot = stages[0].rotation
+            stages = pick_stages(self.kin, q, *self._pinch(goal, st.target))[1:]
+            st.grasp_rot = np.asarray(stages[0].rotation, float)
+            st.grasp_point = np.asarray(stages[0].target, float)
             st.mover.load(stages)
             st.phase = "pick"
 
         if st.phase == "pick":
-            a = st.mover.action(q, opening)
+            a = st.mover.action(q, opening, st.q_cmd)
             if a is not None:
                 return self._out(a)
             if not (0.05 < opening < 0.95):
-                st.notes.append(f"grasp missed (opening {opening:.2f})")
-            x, y, yaw = st.fixture
-            tray = fixture_to_world(keypoint_local3("tray"), x, y, yaw)[:2]
-            ax_local = seat_local("bore_m24") - seat_local("bore_m30")
-            c, s = np.cos(yaw), np.sin(yaw)
-            tray_axis = np.array([c * ax_local[0] - s * ax_local[1], s * ax_local[0] + c * ax_local[1]])
-            st.mover.load(place_in_tray_stages(self.kin, q, st.grasp_rot, tray, tray_axis))
+                st.notes.append(f"goal {st.gi}: grasp missed (opening {opening:.2f})")
+            goal = st.goals[st.gi]
+            if goal["seat"] == "tray":
+                x, y, yaw = st.fixture
+                tray = fixture_to_world(keypoint_local3("tray"), x, y, yaw)[:2]
+                ax_local = seat_local("bore_m24") - seat_local("bore_m30")
+                c, s = np.cos(yaw), np.sin(yaw)
+                tray_axis = np.array([c * ax_local[0] - s * ax_local[1], s * ax_local[0] + c * ax_local[1]])
+                stages = place_in_tray_stages(self.kin, q, st.grasp_rot, tray, tray_axis)
+            elif goal["seat"] == "pocket":
+                stages = nut_place_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture)
+            else:
+                stages = bolt_insert_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture)
+            st.mover.load(stages)
             st.phase = "place"
 
         if st.phase == "place":
-            a = st.mover.action(q, opening)
+            a = st.mover.action(q, opening, st.q_cmd)
             if a is not None:
                 return self._out(a)
-            st.phase = "hold"
+            st.done_goals.append(st.target.part_id)
+            self._next_goal(st)
+            if st.phase == "go_look":
+                return self._act(st, obs)
         return self._hold()
 
-    @staticmethod
-    def _out(a) -> dict:
-        dq, g = a
-        return {"type": "joint_delta", "values": [round(float(v), 6) for v in dq], "gripper": float(g)}
+    def _pinch(self, goal: dict, part) -> tuple[np.ndarray, np.ndarray]:
+        """Where to close the fingers and the axis to close across."""
+        if goal["seat"] == "pocket" and part.part_id.startswith("nut"):
+            return np.asarray(part.xy), nut_grasp_axis(part)
+        if goal["seat"] == "hole" and part.part_id.startswith("bolt"):
+            return bolt_pinch(part), np.asarray(part.axis_xy)
+        return np.asarray(part.xy), np.asarray(part.axis_xy)

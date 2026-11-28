@@ -16,9 +16,13 @@ import numpy as np
 from .kinematics import Kinematics
 
 CONTROL_DT = 0.05
-FLANGE_SPEED_CAP = 0.35          # m/s average over a step; the stop is 0.6 m/s on any 5 ms substep
+FLANGE_SPEED_CAP = 0.45          # m/s implied by the command lead; the stop is 0.6 m/s on any 5 ms substep
 J1_RANGE = (math.radians(-258 + 3), math.radians(-78 - 3))
 J3_RANGE = (math.radians(-160 + 3), math.radians(-30 - 3))
+# Safety box on every UR joint origin, robot base frame (contestants/SAFETY.md), with a 2 cm margin.
+BOX_LO = np.array([-0.50, -0.60, -0.20]) + 0.02
+BOX_HI = np.array([0.95, 0.45, np.inf]) - np.array([0.02, 0.02, 0.0])
+BOX_BODIES = ("shoulder_link", "upper_arm_link", "forearm_link", "wrist_1_link", "wrist_2_link", "wrist_3_link", "tool0")
 REACHED = 0.004                  # metres
 TURNED = 0.05                    # radians
 GRIPPER_STILL = 0.002
@@ -32,9 +36,12 @@ STALL_RELEASE = 0.03             # lowering that ends this close to its target l
 
 @dataclass
 class Stage:
+    """One motion stage. `target` and `rotation` may be callables f(kin, q, log) -> value, resolved when
+    the stage starts, so a stage can depend on where the previous one ended (log: finished stages, each
+    {stage, steps, mm_to_go, end, grip_point}). The runner applies the speed and joint safety."""
     name: str
-    target: np.ndarray           # world grip-point target
-    rotation: np.ndarray         # tool frame target
+    target: object               # world grip-point target (xyz) or callable
+    rotation: object             # tool frame target (3x3) or callable
     gripper: float               # 1 open .. 0 closed
     limit: int                   # most steps
     ends_on: str                 # "reached" | "still" | "count"
@@ -67,6 +74,9 @@ class Mover:
         self.last_opening = None
         self.log: list[dict] = []
         self.flange = kin.model.body("tool0").id
+        self.box_ids = [kin.model.body(n).id for n in BOX_BODIES]
+        self.after_lift = None   # optional callable(opening) -> bool: False drops the rest (empty grasp)
+        self.box_holds = 0
 
     def load(self, stages: list[Stage]) -> None:
         self.stages, self.i, self.steps, self.still, self.last_opening = list(stages), 0, 0, 0, None
@@ -77,28 +87,59 @@ class Mover:
 
     def _finish(self, distance: float, why: str) -> None:
         st = self.stages[self.i]
-        self.log.append({"stage": st.name, "steps": self.steps, "mm_to_go": round(distance * 1000, 1), "end": why})
+        if st.name == "lift" and self.after_lift is not None and not self.after_lift(self.last_opening or 1.0):
+            self.log.append({"stage": "lift", "steps": self.steps, "end": "empty-grasp"})
+            self.stages = self.stages[: self.i]            # nothing in the hand: stop this plan
+            return
+        self.log.append({"stage": st.name, "steps": self.steps, "mm_to_go": round(distance * 1000, 1), "end": why,
+                         "grip_point": [round(float(v), 4) for v in self.kin.grip_point(self.last_opening or 1.0)]})
         self.i += 1
         self.steps, self.still, self.last_opening = 0, 0, None
 
-    def _safe(self, q: np.ndarray, dq: np.ndarray) -> np.ndarray:
+    def _safe(self, q: np.ndarray, dq: np.ndarray, q_cmd: np.ndarray | None) -> np.ndarray:
+        """Bound the flange speed implied by the whole command, not just this step's delta.
+
+        The engine's commanded target is HOME plus every delta sent. If the arm is blocked (a part pressed
+        on the table), deltas pile up in the command and the arm snaps to it when it frees: a speed stop.
+        So the next command may lead the measured joints by at most what keeps the flange under the cap."""
         kin = self.kin
+        base = q if q_cmd is None else q_cmd
+        nxt = base + dq
+        nxt[0] = np.clip(nxt[0], *J1_RANGE)
+        nxt[2] = np.clip(nxt[2], *J3_RANGE)
         kin.set_joints(q)
         jp = np.zeros((3, kin.model.nv))
         kin.mj.mj_jacBody(kin.model, kin.data, jp, None, self.flange)
-        speed = float(np.linalg.norm(jp[:, :6] @ dq)) / CONTROL_DT
+        lead = nxt - q                                   # where the servo will drive the arm next
+        speed = float(np.linalg.norm(jp[:, :6] @ lead)) / CONTROL_DT
         if speed > FLANGE_SPEED_CAP:
-            dq = dq * (FLANGE_SPEED_CAP / speed)
-        nxt = q + dq
-        nxt[0] = np.clip(nxt[0], *J1_RANGE)
-        nxt[2] = np.clip(nxt[2], *J3_RANGE)
-        return nxt - q
+            lead = lead * (FLANGE_SPEED_CAP / speed)
+        nxt = q + lead
+        dq_out = np.clip(nxt - base, -0.05, 0.05)
+        # Never command a pose with a joint origin outside the safety box: shrink the step, else hold.
+        for scale in (1.0, 0.5, 0.25, 0.0):
+            cand = base + scale * dq_out
+            kin.set_joints(cand)
+            pos = kin.data.xpos[self.box_ids]          # robot model frame = base frame
+            if np.all(pos >= BOX_LO) and np.all(pos <= BOX_HI):
+                if scale < 1.0:
+                    self.box_holds += 1
+                return scale * dq_out
+        self.box_holds += 1
+        return np.zeros(6)
 
-    def action(self, q, opening: float) -> tuple[np.ndarray, float] | None:
-        """Joint deltas and gripper target for this step, or None when every stage is finished."""
+    def action(self, q, opening: float, q_cmd=None) -> tuple[np.ndarray, float] | None:
+        """Joint deltas and gripper target for this step, or None when every stage is finished.
+        `q_cmd` is the engine's commanded target (HOME + every delta sent), tracked by the caller."""
         q = np.asarray(q, float)
+        q_cmd = None if q_cmd is None else np.asarray(q_cmd, float)
         while not self.done:
             st = self.stages[self.i]
+            if self.steps == 0:  # resolve lazily computed targets when the stage starts
+                if callable(st.target):
+                    st.target = np.asarray(st.target(self.kin, q, self.log), float)
+                if callable(st.rotation):
+                    st.rotation = np.asarray(st.rotation(self.kin, q, self.log), float)
             dq, dist, turn = self.kin.step_towards(q, opening, st.target, st.rotation)
             moved = None if self.last_opening is None else abs(opening - self.last_opening)
             self.still = self.still + 1 if moved is not None and moved < GRIPPER_STILL else 0
@@ -117,7 +158,7 @@ class Mover:
                 self._finish(dist, "stalled-release" if st.name == "lower" else "count")
                 continue
             self.steps += 1
-            return self._safe(q, dq), st.gripper
+            return self._safe(q, dq, q_cmd), st.gripper
         return None
 
 

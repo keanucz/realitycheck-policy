@@ -47,6 +47,15 @@ class PartEstimate:
     source: str                 # which camera measured it
     conf: float
     candidates: list = field(default_factory=list)
+    head_known: bool = False    # bolts: axis_xy points from tip to head
+    flat_yaw: float | None = None  # nuts: world yaw of one flat's outward normal (mod 60 deg)
+    pose: str | None = None     # bolts: "lying" | "standing" | "leaning" (None: not classified)
+    head_xyz: np.ndarray | None = None  # bolts: world head centre, when a strategy needs 3D
+    tip_xyz: np.ndarray | None = None   # bolts: world tip, when a strategy needs 3D
+    head_px: np.ndarray | None = None   # bolts: head centre pixel in `camera`
+    tip_px: np.ndarray | None = None    # bolts: shank end pixel in `camera`
+    camera: object = None               # the geometry.Camera the pixels belong to (exact wrist or calibrated side)
+    seen_from: np.ndarray | None = None  # that camera's world xy
 
 
 def part_rest_height(part_id: str) -> float:
@@ -149,6 +158,65 @@ class Perception:
         n = np.linalg.norm(ax)
         return c[:2], (ax / n if n > 1e-9 else np.array([1.0, 0.0]))
 
+    def orient(self, inst: Instance, cam: Camera, est: "PartEstimate") -> "PartEstimate":
+        """Bolts: point axis_xy at the head (the wider end of the mask). Nuts: yaw of a flat normal, from
+        the hexagon outline cast onto the nut's top plane (6-fold angle of the contour about its centre)."""
+        p = CELL["parts"][inst.part_id]
+        ys, xs = np.nonzero(inst.mask)
+        pts = np.stack([xs, ys], 1).astype(float)
+        if p["shape"] == "bolt":
+            t = (pts - inst.centroid) @ inst.axis_px
+            n = (pts - inst.centroid) @ np.array([-inst.axis_px[1], inst.axis_px[0]])
+            lo, hi = np.percentile(t, 20), np.percentile(t, 80)
+            w_lo = np.ptp(n[t <= lo]) if (t <= lo).sum() > 3 else 0.0
+            w_hi = np.ptp(n[t >= hi]) if (t >= hi).sum() > 3 else 0.0
+            est.camera, est.seen_from = cam, np.asarray(cam.pos[:2], float)
+            if abs(w_hi - w_lo) > 1.0:  # pixels: the head is wider than the shank
+                head_px = inst.axis_px if w_hi > w_lo else -inst.axis_px
+                th = (pts - inst.centroid) @ head_px     # along the axis, towards the head
+                est.head_px = inst.centroid + np.percentile(th, 88) * head_px
+                est.tip_px = inst.centroid + np.percentile(th, 1) * head_px
+                z = part_rest_height(inst.part_id)
+                a = cam.to_plane(inst.centroid, z)
+                b = cam.to_plane(inst.centroid + 10 * head_px, z)
+                if a is not None and b is not None:
+                    d = (b - a)[:2]
+                    d = d / (np.linalg.norm(d) + 1e-12)
+                    est.axis_xy = d
+                    est.head_known = True
+        elif p["shape"] == "nut":
+            import cv2
+            cs, _ = cv2.findContours(inst.mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if cs:
+                c = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)
+                top = p["thickness"]
+                w = [cam.to_plane(uv, top) for uv in c]
+                w = np.array([x[:2] for x in w if x is not None])
+                if len(w) > 12:
+                    d = w - w.mean(0)
+                    ang = np.arctan2(d[:, 1], d[:, 0])
+                    r = np.linalg.norm(d, axis=1)
+                    # Vertices stick out furthest: the 6-fold phase of radius-weighted angles gives a vertex.
+                    phase = np.angle(np.sum((r - r.mean()) * np.exp(6j * ang)))
+                    vertex = phase / 6
+                    est.flat_yaw = float(vertex + np.pi / 6)  # a flat normal sits 30 deg from a vertex
+        return est
+
+    def find_all(self, part_id: str, views, cams, order=("wrist", "right", "left")) -> list:
+        """Every detection of `part_id` in the first view that has any (several when sizes repeat)."""
+        for cam_name in order:
+            if cam_name not in views:
+                continue
+            out = []
+            for inst in sorted((i for i in self.detect_parts(views[cam_name], cam_name) if i.part_id == part_id),
+                               key=lambda i: -i.conf):
+                loc = self.locate(inst, cams[cam_name])
+                if loc is not None:
+                    out.append(self.orient(inst, cams[cam_name], PartEstimate(part_id, loc[0], loc[1], cam_name, inst.conf)))
+            if out:
+                return out
+        return []
+
     def find(self, part_id: str, views: dict[str, np.ndarray], cams: dict[str, Camera],
              order=("wrist", "right", "left")) -> PartEstimate | None:
         """Best estimate of where `part_id` is: the most confident wrist detection, else a side camera."""
@@ -162,7 +230,7 @@ class Perception:
                 loc = self.locate(inst, cams[cam_name])
                 if loc is None:
                     continue
-                est = PartEstimate(part_id, loc[0], loc[1], cam_name, inst.conf)
+                est = self.orient(inst, cams[cam_name], PartEstimate(part_id, loc[0], loc[1], cam_name, inst.conf))
                 if best is None:
                     best = est
             if best is not None and best.source == "wrist":

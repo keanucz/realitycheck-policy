@@ -1,0 +1,76 @@
+"""Instruction text -> ordered list of goals: which part (shape, size rule, spatial rule) goes to which seat.
+
+Covers every phrasing in the pack's task files (engine/rc_engine/tasks/assets/tasks/*.json) and the goal
+shapes the engine can express (tabletop.Goal): a part in a seat (tray, a bolt's matching hole, a nut's
+matching hex pocket), a bolt standing in the tray, a washer around a standing bolt, a bolt through a washer.
+Behaviour is driven by the text and the cameras only, never by the hidden task id.
+"""
+from __future__ import annotations
+
+import re
+
+PART_RE = re.compile(r"\b(bolts?|nuts?|washers?)\b")
+SEAT_RE = re.compile(r"\b(tray|hex pocket|pocket|hole|bore)\b")
+NEAR_RE = re.compile(r"\b(?:nearer|nearest|closer|closest)\s+(?:to\s+)?the\s+(tray|robot)\b")
+SMALL_RE = re.compile(r"\b(small|smaller|smallest|shorter|shortest|thinner|little)\b")
+LARGE_RE = re.compile(r"\b(large|larger|largest|big|bigger|biggest|longer|longest|thicker)\b")
+STAND_RE = re.compile(r"\b(stand|standing|upright|on its head|head down|head-down)\b")
+STACK_RE = re.compile(r"\b(onto|over|around|through|on top of)\b")
+
+
+def _shape(word: str) -> str:
+    return word.rstrip("s")
+
+
+def parse_goals(text: str) -> list[dict]:
+    """Ordered goals: {shape, size, near, seat, pose, on, ordered}. seat is tray|hole|pocket|None;
+    `on` names a shape the part stacks on (washer over a hole, washer around a bolt), else None."""
+    t = " " + text.lower().replace(",", " ,") + " "
+    ordered = bool(re.search(r"\bthen\b|\bfirst\b|\bbefore\b|\bafter\b", t))
+    # Spatial conditions name the tray or the robot, which are not targets: pull them out first.
+    near_spans = [(m.start(), m.end(), m.group(1)) for m in NEAR_RE.finditer(t)]
+    masked = t
+    for s, e, _ in near_spans:
+        masked = masked[:s] + " " * (e - s) + masked[e:]
+    parts = [(m.start(), _shape(m.group(1))) for m in PART_RE.finditer(masked)]
+    seats = [(m.start(), m.group(1)) for m in SEAT_RE.finditer(masked)]
+    goals = []
+    for i, (pos, shape) in enumerate(parts):
+        nxt = parts[i + 1][0] if i + 1 < len(parts) else len(masked)
+        prev = parts[i - 1][0] if i else 0
+        # The seat a part goes to is the first seat word after it (before the next part), else the
+        # last one before it ("Seat the nut in its hex pocket" vs "...the nut, the hex pocket first").
+        after = [s for s in seats if pos < s[0] < nxt]
+        seat_word = after[0][1] if after else None
+        window = masked[prev:pos + 12]
+        size = "small" if SMALL_RE.search(window) else "large" if LARGE_RE.search(window) else None
+        near = next((w for s, e, w in near_spans if prev <= s < nxt + 40 and s > pos - 40), None)
+        clause = masked[pos:nxt]
+        on = None
+        m = STACK_RE.search(clause)
+        if m and PART_RE.search(clause[m.end():]):
+            on = _shape(PART_RE.search(clause[m.end():]).group(1))
+        seat = {"tray": "tray", "hole": "hole", "bore": "hole", "hex pocket": "pocket", "pocket": "pocket"}.get(seat_word)
+        goals.append({"shape": shape, "size": size, "near": near, "seat": seat,
+                      "pose": "standing" if STAND_RE.search(clause) else None, "on": on, "ordered": ordered})
+    # A part named only as the base of a stack ("onto the bolt") is not a goal of its own.
+    bases = {g["on"] for g in goals if g["on"]}
+    goals = [g for g in goals if g["seat"] or g["on"] or g["shape"] not in bases]
+    # Drop pure back-references with no seat of their own ("pick up the bolt and place it in the tray").
+    merged = []
+    for g in goals:
+        if merged and g["seat"] is None and g["on"] is None and merged[-1]["shape"] == g["shape"]:
+            continue
+        if merged and merged[-1]["seat"] is None and merged[-1]["on"] is None and merged[-1]["shape"] == g["shape"]:
+            merged[-1] = {**g, "size": g["size"] or merged[-1]["size"], "near": g["near"] or merged[-1]["near"]}
+            continue
+        merged.append(g)
+    return merged
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    for line in sys.stdin:
+        if line.strip():
+            print(line.strip(), "->", json.dumps(parse_goals(line)))
