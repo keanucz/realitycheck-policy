@@ -12,9 +12,11 @@ import math
 import numpy as np
 
 from .geometry import CELL, NOMINAL, fixture_to_world, keypoint_local3
+from .insert_plan import _Path, _rotate, _route_stages
 from .strategy import HOVER_Z, TABLE_CLEARANCE, Stage, at, tool_rotation
 
 UP = np.array([0.0, 0.0, 1.0])
+LARGE_NUTS = ("nut_m30", "nut_m36")
 NUT_ABOVE = 0.004          # nut bottom this far above the pocket floor when let go
 BOLT_TURN_Z = 0.28         # grip point height while turning a bolt head-up (its 5 cm shank hangs below)
 BOLT_RELEASE_DEPTH = 0.015  # tip this far below the bore mouth when let go (keanucodex's recipe)
@@ -44,11 +46,15 @@ def _rot90(v):
 
 
 # ---------------------------------------------------------------- nut
-def nut_grasp_axis(part) -> np.ndarray:
+def nut_grasp_axis(part, current=None) -> np.ndarray:
     """Axis to pass to pick_stages so the fingers close across two flats (closing = a flat normal)."""
     if part.flat_yaw is None:
         return np.asarray(part.axis_xy, float)
-    n = np.array([math.cos(part.flat_yaw), math.sin(part.flat_yaw)])
+    flat = part.flat_yaw
+    if part.part_id in LARGE_NUTS and current is not None:
+        yaw = math.atan2(current[1, 1], current[0, 1])
+        flat += round((yaw - flat) / (math.pi / 3)) * (math.pi / 3)
+    n = np.array([math.cos(flat), math.sin(flat)])
     return _rot90(n)  # tool_rotation closes across its axis argument, i.e. along the normal
 
 
@@ -72,6 +78,8 @@ def nut_place_stages(kin, q, part, grasp_rot, grasp_point, fixture, seat_name=No
     seat = CELL["seats_nominal_world"][seat_name]
     p = CELL["parts"][part.part_id]
     pocket = seat_world(seat_name, fixture)
+    if part.part_id in LARGE_NUTS:
+        return _place_large_nut(kin, part, grasp_rot, grasp_point, fixture, seat, p, pocket)
     centre_at_grasp = np.r_[part.xy, 0.5 * p["thickness"]]
     c_tool = grasp_rot.T @ (centre_at_grasp - grasp_point)
     # Pocket flat normals every 60 deg, turned with the fixture; pick the one nearest the current closing.
@@ -88,6 +96,133 @@ def nut_place_stages(kin, q, part, grasp_rot, grasp_point, fixture, seat_name=No
             Stage("lower", gp, rot, 0.0, 110, "reached"),
             Stage("release", gp, rot, 1.0, 80, "still"),
             Stage("retreat", hover, rot, 1.0, 80, "count")]
+
+
+def _nut_pick_pose(kin, q, part):
+    kin.set_joints(q)
+    current = kin.rotation()
+    rotation = tool_rotation(nut_grasp_axis(part, current), current)
+    return np.r_[part.xy, .041], rotation
+
+
+def nut_approach_stages(kin, q, part) -> list[Stage]:
+    """Travel over a flat nut with the jaws perpendicular to one pair of flats."""
+    point, rotation = _nut_pick_pose(kin, q, part)
+    above = point + .155 * UP
+    return _route_stages(_Path(kin), above, rotation, 1., 1., "nut-approach", .155)
+
+
+def nut_pick_stages(kin, q, part) -> list[Stage]:
+    """Settle the open pads before closing so the nut cannot skate along the table."""
+    point, rotation = _nut_pick_pose(kin, q, part)
+    above = point + .155 * UP
+    return [
+        Stage("descend", point, rotation, 1., 100, "reached"),
+        Stage("nut-pinch-height", point, rotation, 1., 14, "count"),
+        Stage("close", point, rotation, 0., 27, "count"),
+        Stage("lift", above, rotation, 0., 105, "reached"),
+    ]
+
+
+def nut_lay_flat_stages(kin, q, part) -> list[Stage]:
+    """Tip an edge-standing nut over its bottom flat, then let the policy look again."""
+    p = CELL["parts"][part.part_id]
+    path = _Path(kin)
+    axis = _unit(np.asarray(part.axis_xy, float))
+    if np.linalg.norm(axis) < .9:
+        raise ValueError("on-edge nut needs a face normal")
+    kin.set_joints(q)
+    current = kin.rotation()
+    # The pusher's lower edge reaches the upper rim of an on-edge nut and clears a flat one.
+    pad_half = kin.model.geom_size[kin.pads[0]]
+    z = p["thickness"] + pad_half[1] + .007
+    forward = -axis if axis @ part.xy > 0. else axis
+    for direction in (forward, -forward):
+        walk = np.r_[direction, 0.]
+        start = np.r_[part.xy, z] - (.5 * p["thickness"] + pad_half[0] + .011) * walk
+        finish = np.r_[part.xy, z] + .015 * walk
+        above = start + .145 * UP
+        rotation = tool_rotation(direction, current)
+        high = path.solve(q, 1., above, rotation)
+        if high is None or not path.segment(q, high, 1., .16):
+            continue
+        low = path.solve(high, 0., start, rotation)
+        end = None if low is None else path.solve(low, 0., finish, rotation)
+        if end is None or not path.segment(low, end, 0., z - .006):
+            continue
+        progress = {}
+
+        def push(kin, q, log):
+            kin.set_joints(q)
+            here = kin.grip_point(0.)
+            distance = float((here - start) @ walk)
+            previous = progress.get("distance")
+            progress["distance"] = distance
+            if previous is not None and distance - previous < .0008:
+                progress["stalled"] = True
+            step = 0. if progress.get("stalled") else .0052
+            return start + min(float((finish - start) @ walk), distance + step) * walk
+
+        def lift_away(kin, q, log):
+            kin.set_joints(q)
+            return np.r_[kin.grip_point(0.)[:2], above[2]]
+
+        stages = _route_stages(path, above, rotation, 1., 1., "nut-edge-approach", .16, end=high)
+        stages += [
+            Stage("nut-pusher-close", above, rotation, 0., 23, "count"),
+            Stage("nut-pusher-descend", start, rotation, 0., 100, "reached"),
+            Stage("nut-pusher-align", start, rotation, 0., 10, "count"),
+        ]
+        stages += [Stage(f"nut-tip-{i + 1}", push, rotation, 0., 6, "count") for i in range(12)]
+        stages += [Stage("nut-tip-clear", lift_away, rotation, 0., 95, "reached"),
+                   Stage("nut-tip-settle", lift_away, rotation, 1., 12, "count")]
+        return stages
+    raise ValueError("no safe on-edge nut tipping path")
+
+
+def _place_large_nut(kin, part, grasp_rot, grasp_point, fixture, seat, dimensions, pocket):
+    """Align the held flats, settle over the chamfer, then open above the rim."""
+    thickness = dimensions["thickness"]
+    target_yaw = seat["flat_normal_yaw"] + fixture[2] - NOMINAL["yaw"]
+    source_yaw = part.flat_yaw
+    if source_yaw is None:
+        source_yaw = math.atan2(grasp_rot[1, 1], grasp_rot[0, 1])
+    turn = (target_yaw - source_yaw + math.pi / 6) % (math.pi / 3) - math.pi / 6
+    rot = _rotate(UP, turn) @ grasp_rot
+    centre_at_grasp = np.r_[part.xy, .5 * thickness]
+    rim_clearance = float(kin.model.geom_size[kin.pads[0]][1]) + .004
+    opening = .364 if part.part_id == "nut_m30" else .418
+    release_opening = .64
+    targets = {}
+
+    def carry(kin, q, log):
+        close = next((entry for entry in reversed(log)
+                      if entry["stage"] == "close" and "grip_point" in entry), None)
+        actual = np.asarray(close["grip_point"]) if close is not None else grasp_point
+        offset = grasp_rot.T @ (centre_at_grasp - actual)
+        offset[1] = 0.  # closing centres the nut between the flats
+        target_centre = np.r_[pocket[:2], seat["floor_z"] + .5 * thickness + NUT_ABOVE]
+        grip = target_centre - rot @ offset
+        grip[2] = max(grip[2], seat["top_z"] + rim_clearance)
+        targets["lower"] = grip
+        targets["hover"] = grip + .027 * UP
+        targets["carry"] = grip + .080 * UP
+        return targets["carry"]
+
+    def release(kin, q, log):
+        kin.set_joints(q)
+        reach = kin.finger_reach(release_opening) - kin.finger_reach(opening)
+        return kin.grip_point(opening) + reach * rot[:, 2]
+
+    return [
+        Stage("carry", carry, rot, 0., 240, "reached"),
+        Stage("pocket-hover", lambda kin, q, log: targets["hover"], rot, 0., 100, "reached"),
+        Stage("pocket-align", lambda kin, q, log: targets["hover"], rot, 0., 10, "count"),
+        Stage("lower", lambda kin, q, log: targets["lower"], rot, 0., 70, "reached"),
+        Stage("pocket-settle", lambda kin, q, log: targets["lower"], rot, 0., 12, "count"),
+        Stage("release", release, rot, release_opening, 25, "count"),
+        Stage("retreat", lambda kin, q, log: targets["carry"], rot, 1., 90, "reached"),
+    ]
 
 
 # ---------------------------------------------------------------- bolt (fallback insertion)

@@ -1,0 +1,437 @@
+"""natalie's camera-only policy: instruction -> goals -> look -> pick -> place, one goal after another.
+
+Each goal: look (YOLO part detector + fixture seat keypoints; 3D from the exact wrist camera, side cameras
+calibrated per episode), approach, re-look with the wrist camera from above, pick, then place by seat:
+tray, the part's matching hex pocket (nut) or its matching hole (bolt). Between goals the arm returns to the
+home look pose. Goals it cannot do yet are skipped; anything unexpected holds still (never crashes).
+
+Weights (the Hugging Face snapshot mounted at /weights, RC_WEIGHTS_DIR):
+  rc_v1/part_seg.pt      YOLO11s-seg, 14 classes (fixture + every kit part)
+  rc_v1/fixture_pose.pt  YOLO11s-pose, fixture with 11 keypoints
+"""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+try:  # the judged image and the starter both provide rc_sdk; keep the class usable without it in tools
+    from rc_sdk.policy import Policy
+except ImportError:  # pragma: no cover
+    Policy = object
+
+from . import bolt_strategies as bs
+from . import hidden_ring as hr
+from . import hidden_stack as hk
+from . import hidden_stand as hs
+from . import insert_plan as ip
+from .fixture import (LARGE_NUTS, bolt_insert_stages, bolt_pinch, nut_approach_stages, nut_grasp_axis,
+                      nut_lay_flat_stages, nut_pick_stages, nut_place_stages, seat_for,
+                      washer_over_hole_stages)
+from .geometry import CELL, fixture_to_world, keypoint_local3, seat_local
+from .instructions import parse_goals
+from .kinematics import Kinematics
+from .perception import Perception, decode_jpeg, nominal_cameras
+from .strategy import Mover, Stage, pick_stages, place_in_tray_stages
+
+KIT_TARGETS = {"bolt": ("bolt_m16x50", "bolt_m24x70", "bolt_m30x100"),
+               "nut": ("nut_m24", "nut_m30", "nut_m36"),
+               "washer": ("washer_m33",)}
+SIZE = {pid: (CELL["parts"][pid]["diameter"] or CELL["parts"][pid]["across_flats"] or 0.0) for pid in CELL["parts"]}
+REFINE_MAX_SHIFT = 0.04   # metres: a wrist re-look that moves the pinch further than this is distrusted
+CLASSICAL_FALLBACK = True   # no network detection of the wanted part: use the classical detector's
+# The classical detector may overrule the network's size label. Off: with the metric size check it dropped
+# correct detections (fixture 932: the M16 bolt vetoed, 72.3 -> 7.5). RC_CLASSICAL_VETO=1 turns it on.
+CLASSICAL_VETO = os.environ.get("RC_CLASSICAL_VETO", "0") == "1"
+
+
+def weights_dir() -> Path:
+    return Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
+
+
+def parse_instruction(text: str) -> dict:
+    """First goal only (kept for older tools); the policy uses parse_goals."""
+    goals = parse_goals(text)
+    return goals[0] if goals else {"shape": None, "size": None, "seat": None}
+
+
+def supported(goal: dict) -> bool:
+    if goal["shape"] is None:
+        return False
+    if goal.get("pose") == "standing":   # a bolt standing on its head in the tray (hidden_stand)
+        return goal["shape"] == "bolt" and goal["seat"] == "tray"
+    if goal.get("on"):                   # bolt through the washer on its bore (hidden_stack), or
+        return ((goal["shape"] == "bolt" and goal["on"] == "washer" and goal["seat"] == "hole")
+                or (goal["shape"] == "washer" and goal["on"] == "bolt"))   # washer round a standing bolt (hidden_ring)
+    return (goal["seat"] == "tray" or (goal["seat"] == "pocket" and goal["shape"] == "nut")
+            or (goal["seat"] == "hole" and goal["shape"] in ("bolt", "washer")))
+
+
+def goal_seat(goal: dict, part_id: str) -> str | None:
+    """The seat a goal names: an explicit size ("the M24 bore") wins, else the part's matching seat."""
+    if goal["seat"] == "hole" and goal.get("seat_mm"):
+        return f"bore_m{goal['seat_mm']}"
+    if goal["seat"] == "pocket" and goal.get("seat_mm"):
+        return f"hex_m{goal['seat_mm']}"
+    if goal["seat"] == "hole" and part_id.startswith("washer"):
+        return "bore_m30"  # an M33 washer lies over the M30 bore's mouth
+    return seat_for(part_id)
+
+
+class EpisodeState:
+    def __init__(self):
+        self.phase = "plan"
+        self.goals: list[dict] = []
+        self.gi = 0
+        self.mover: Mover | None = None
+        self.target = None
+        self.fixture = None
+        self.grasp_rot = None
+        self.grasp_point = None
+        self.cache: dict[int, dict] = {}
+        self.notes: list[str] = []
+        self.q_cmd = None  # the engine's commanded target: HOME + every delta we have sent
+        self.done_goals: list[str] = []
+
+
+class NataliePolicyV1(Policy):
+    """Policy class for rc_sdk (manifest entry_point: "policy.rc_v1.policy:NataliePolicyV1")."""
+
+    def load(self) -> None:
+        t = time.time()
+        # Judged runs are offline and only /scratch is writable: keep Ultralytics from writing or phoning home.
+        scratch = Path("/scratch") if Path("/scratch").is_dir() else Path(os.environ.get("TMPDIR", "/tmp"))
+        os.environ.setdefault("YOLO_CONFIG_DIR", str(scratch / "ultralytics"))
+        os.environ.setdefault("YOLO_OFFLINE", "1")
+        w = weights_dir() / "rc_v1"
+        self.kin = Kinematics()
+        self.perc = Perception(str(w / "part_seg.pt"), str(w / "fixture_pose.pt") if (w / "fixture_pose.pt").exists() else None)
+        self.episodes: dict[str, EpisodeState] = {}
+        self.kin.set_joints(np.asarray(CELL["home_q"]))
+        self.home_point, self.home_rot = self.kin.grip_point(1.0), self.kin.rotation()
+        dummy = np.zeros((360, 640, 3), np.uint8)  # warm the models once
+        self.perc.detect_parts(dummy, "wrist")
+        self.perc.detect_seats(dummy)
+        print(f"[rc_v1] loaded in {time.time() - t:.1f}s from {w}", flush=True)
+
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _hold() -> dict:
+        return {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
+
+    @staticmethod
+    def _out(a) -> dict:
+        dq, g = a
+        return {"type": "joint_delta", "values": [round(float(v), 6) for v in dq], "gripper": float(g)}
+
+    def _choose(self, goal: dict, views, cams, fixture):
+        pids = KIT_TARGETS[goal["shape"]]
+        if goal.get("size_mm"):  # "the M24 bolt": only that size will do
+            pids = tuple(p for p in pids if f"_m{goal['size_mm']}" in p) or pids
+        # Every view, not just the first one that sees something: a size rule ("the smaller bolt") must
+        # compare all candidates, or a lone decoy seen by the wrist camera gets picked (wrong part = 0).
+        ests = []
+        for cam_name in ("wrist", "right", "left"):
+            if cam_name not in views:
+                continue
+            for pid in pids:
+                for e in self.perc.find_all(pid, {cam_name: views[cam_name]}, cams, order=(cam_name,)):
+                    # One physical part can be detected twice with different size labels: anything within
+                    # 3 cm of a kept part is the same part (keep the more confident label; wrist first).
+                    same = [o for o in ests if np.linalg.norm(e.xy - o.xy) <= 0.03]
+                    if not same:
+                        ests.append(e)
+                    elif cam_name == same[0].source and e.conf > same[0].conf:
+                        ests[ests.index(same[0])] = e
+        classical = None
+        if CLASSICAL_VETO and ests:
+            classical = self.perc.classical_parts(views, cams, fixture)
+            ests = self.perc.classical_veto(ests, classical)
+        if CLASSICAL_FALLBACK and not ests:
+            # The network saw no such part (or only ones whose size the geometry contradicts): take the
+            # classical detector's parts of the wanted ids. Bright metal on a dark table, sized in millimetres.
+            classical = classical if classical is not None else self.perc.classical_parts(views, cams, fixture)
+            ests = [c for c in classical if c.part_id in pids]
+        if not ests:
+            return None
+        if goal["size"] in ("small", "large") and (len(ests) < 2 or len({e.part_id for e in ests}) < 2):
+            # Only one size in view: we cannot tell which is the smaller/larger. Pick nothing rather than
+            # risk the decoy; the goal is skipped and other goals still score.
+            return None
+        if goal.get("near") == "tray" and fixture is not None:
+            tray = fixture_to_world(keypoint_local3("tray"), *fixture)[:2]
+            return min(ests, key=lambda e: np.linalg.norm(e.xy - tray))
+        if goal.get("near") == "robot":
+            return min(ests, key=lambda e: np.linalg.norm(e.xy))
+        if goal["size"] == "small":
+            return min(ests, key=lambda e: (SIZE[e.part_id], -e.conf))
+        if goal["size"] == "large":
+            return max(ests, key=lambda e: (SIZE[e.part_id], e.conf))
+        return max(ests, key=lambda e: e.conf)
+
+    def _next_goal(self, st: EpisodeState) -> None:
+        st.gi += 1
+        if st.gi >= len(st.goals):
+            st.phase = "hold"
+            return
+        st.mover.load([Stage("home", self.home_point, self.home_rot, 1.0, 220, "reached")])
+        st.phase = "go_look"
+
+    # ------------------------------------------------------------------ the step
+    def act(self, obs: dict[str, Any]) -> dict[str, Any]:
+        ep_id, step = str(obs.get("episode_id")), int(obs.get("step", 0))
+        st = self.episodes.get(ep_id)
+        if st is None:
+            st = self.episodes[ep_id] = EpisodeState()
+            if len(self.episodes) > 8:
+                self.episodes.pop(next(iter(self.episodes)))
+        if step in st.cache:  # a repeated request for a step already answered
+            return st.cache[step]
+        if st.q_cmd is None:
+            st.q_cmd = np.asarray(obs["proprio"]["joint_pos"], float).copy()
+        try:
+            action = self._act(st, obs)
+        except Exception as exc:  # never crash the episode: hold still and say why in the log
+            st.notes.append(f"step {step}: {type(exc).__name__}: {exc}")
+            print(f"[rc_v1] {st.notes[-1]}", flush=True)
+            st.phase = "hold"
+            action = self._hold()
+        st.q_cmd = st.q_cmd + np.clip(np.asarray(action["values"], float), -0.05, 0.05)
+        st.cache[step] = action
+        if len(st.cache) > 64:
+            st.cache.pop(min(st.cache))
+        return action
+
+    def _act(self, st: EpisodeState, obs) -> dict:
+        prop = obs["proprio"]
+        q, opening = np.asarray(prop["joint_pos"], float), float(prop["gripper"])
+
+        if st.phase == "plan":
+            st.goals = [g for g in parse_goals(obs.get("instruction", "")) if supported(g)]
+            st.notes.append(f"goals: {[(g['shape'], g['size'], g['near'], g['seat']) for g in st.goals]}")
+            if not st.goals:
+                st.phase = "hold"
+                return self._hold()
+            st.mover = Mover(self.kin)
+            st.phase = "look"
+
+        if st.phase == "go_look":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            st.phase = "look"
+
+        if st.phase == "look":
+            goal = st.goals[st.gi]
+            views = {k: decode_jpeg(v) for k, v in obs["images"].items()}
+            nominal = nominal_cameras(self.kin.wrist_camera(q))
+            kps = {c: self.perc.detect_seats(img) for c, img in views.items()}
+            if st.fixture is None:
+                st.fixture = self.perc.fixture_pose(views, nominal, keypoints=kps)
+            cams = self.perc.calibrate_sides(kps, st.fixture, nominal)
+            st.target = self._choose(goal, views, cams, st.fixture)
+            skip = None
+            if st.fixture is None or st.target is None:
+                skip = f"look failed (fixture={st.fixture is not None}, target={st.target is not None})"
+            if skip:
+                st.notes.append(f"goal {st.gi}: {skip}, skipping")
+                self._next_goal(st)
+                return self._hold()
+            st.mover.after_lift = bs.holding
+            if goal["shape"] == "washer" and goal.get("on") == "bolt":
+                # Washer around a standing bolt (hidden_ring): find the bolt it goes on, then one whole plan.
+                bolt_goal = {"shape": "bolt", "size": None, "size_mm": goal.get("on_mm"), "near": None}
+                bolt = self._choose(bolt_goal, views, cams, st.fixture)
+                try:
+                    if bolt is None:
+                        raise ValueError("standing bolt not found")
+                    if bolt.head_px is not None and bolt.camera is not None:
+                        # The instruction says the bolt stands on its head: reconstruct it as standing, whatever
+                        # a one-camera pose fit prefers (head cut at its standing height, tip straight above).
+                        drw = bs.DRAWINGS[bolt.part_id]
+                        h3, t3 = bs._cut(bolt.camera, bolt.head_px, bolt.tip_px, drw, 0.0, 0.0)
+                        xy = 0.5 * (np.asarray(h3)[:2] + np.asarray(t3)[:2])
+                        bolt.head_xyz, bolt.tip_xyz = np.r_[xy, h3[2]], np.r_[xy, t3[2]]
+                        bolt.xy = xy
+                    bolt.pose = bs.STANDING
+                    stages = hr.plan_washer_on_bolt(self.kin, q, st.target, bolt, st.fixture)
+                except (ValueError, KeyError, TypeError) as exc:
+                    st.notes.append(f"goal {st.gi}: ring plan declined ({exc}), skipping")
+                    self._next_goal(st)
+                    return self._hold()
+                st.mover.load(stages)
+                st.notes.append(f"goal {st.gi}: washer onto standing {bolt.part_id} plan")
+                st.phase = "place"
+                return self._act(st, obs)
+            if goal["shape"] == "bolt" and (goal.get("pose") == "standing" or goal.get("on") == "washer"):
+                # Hidden patterns as whole plans: stand the bolt on its head in the tray, or put it through
+                # the washer already lying on its bore (ported from tikadevin's privileged experts).
+                tgt = st.target
+                if tgt.head_px is not None:
+                    try:
+                        tgt = bs.with_pose(tgt, bs.classify_bolt_pose(tgt.camera, tgt.head_px, tgt.tip_px,
+                                                                      tgt.part_id, st.fixture))
+                    except ValueError as exc:
+                        st.notes.append(f"goal {st.gi}: bolt pose unclear ({exc}); assuming lying")
+                if getattr(tgt, "pose", None) is None:
+                    tgt.pose = bs.LYING
+                try:
+                    if goal.get("pose") == "standing":
+                        seat = fixture_to_world(keypoint_local3("tray"), *st.fixture)
+                        stages = hs.plan_stand_in_tray(self.kin, q, tgt, seat, st.fixture)
+                        what = "stand-in-tray"
+                    else:
+                        seat_name = goal_seat(goal, tgt.part_id)
+                        seat = fixture_to_world(keypoint_local3(seat_name), *st.fixture)
+                        stages = hk.plan_bolt_through_washer(self.kin, q, tgt, seat, st.fixture)
+                        what = f"bolt-through-washer into {seat_name}"
+                except (ValueError, KeyError, TypeError) as exc:
+                    st.notes.append(f"goal {st.gi}: plan declined ({exc}), skipping")
+                    self._next_goal(st)
+                    return self._hold()
+                st.target = tgt
+                st.mover.load(stages)
+                st.notes.append(f"goal {st.gi}: {tgt.pose} {tgt.part_id} {what} plan")
+                st.phase = "place"
+                return self._act(st, obs)
+            if goal["shape"] == "bolt" and goal["seat"] == "hole":
+                # keanucodex's camera-only insertion: a whole pick, turn, insert and retreat plan.
+                tgt = st.target
+                if tgt.head_px is not None:
+                    try:
+                        tgt = bs.with_pose(tgt, bs.classify_bolt_pose(tgt.camera, tgt.head_px, tgt.tip_px,
+                                                                      tgt.part_id, st.fixture))
+                    except ValueError as exc:
+                        st.notes.append(f"goal {st.gi}: bolt pose unclear ({exc}); assuming lying")
+                if getattr(tgt, "pose", None) is None:
+                    tgt.pose = bs.LYING
+                seat_name = goal_seat(goal, tgt.part_id)
+                try:
+                    if seat_name is None or (tgt.pose == bs.LYING and not tgt.head_known and tgt.head_xyz is None):
+                        raise ValueError("no matching bore or no head direction")
+                    seat = fixture_to_world(keypoint_local3(seat_name), *st.fixture)
+                    stages = ip.plan_insert_bolt(self.kin, q, tgt, seat, st.fixture)
+                except ValueError as exc:
+                    st.notes.append(f"goal {st.gi}: insertion declined ({exc}), skipping")
+                    self._next_goal(st)
+                    return self._hold()
+                st.target = tgt
+                st.mover.load(stages)
+                st.notes.append(f"goal {st.gi}: {tgt.pose} {tgt.part_id} insertion plan into {seat_name}")
+                st.phase = "place"
+                return self._act(st, obs)
+            if goal["seat"] == "tray" and st.target.part_id.startswith("bolt") and st.target.head_px is not None:
+                try:  # standing or leaning bolt: Keanu's whole pick-and-place plans
+                    pose = bs.classify_bolt_pose(st.target.camera, st.target.head_px, st.target.tip_px,
+                                                 st.target.part_id, st.fixture)
+                    st.target = bs.with_pose(st.target, pose)
+                except ValueError as exc:
+                    st.notes.append(f"goal {st.gi}: bolt pose unclear ({exc}); treating as lying")
+                pose = getattr(st.target, "pose", None)
+                if pose in (bs.STANDING, bs.LEANING):
+                    tray = fixture_to_world(keypoint_local3("tray"), *st.fixture)
+                    plan = bs.plan_standing_bolt if pose == bs.STANDING else bs.plan_leaning_bolt
+                    st.mover.load(plan(self.kin, q, st.target, tray, st.fixture, feel=False))
+                    st.notes.append(f"goal {st.gi}: {pose} bolt plan")
+                    st.phase = "place"
+                    return self._act(st, obs)
+            if goal["seat"] == "pocket" and st.target.part_id in LARGE_NUTS and st.target.pose == "on_edge":
+                try:
+                    if getattr(st, "nut_laid_goal", None) == st.gi:
+                        raise ValueError("nut remains on edge after set-down")
+                    stages = nut_lay_flat_stages(self.kin, q, st.target)
+                except ValueError as exc:
+                    st.notes.append(f"goal {st.gi}: nut set-down declined ({exc})")
+                    self._next_goal(st)
+                    return self._hold()
+                st.nut_laid_goal = st.gi
+                st.mover.load(stages)
+                st.phase = "nut_relook"
+                return self._act(st, obs)
+            if goal["seat"] == "pocket" and st.target.part_id in LARGE_NUTS:
+                st.mover.load(nut_approach_stages(self.kin, q, st.target))
+            else:
+                st.mover.load(pick_stages(self.kin, q, *self._pinch(goal, st.target))[:1])
+            st.phase = "approach"
+
+        if st.phase == "nut_relook":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            st.phase = "look"
+            return self._act(st, obs)
+
+        if st.phase == "approach":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            goal = st.goals[st.gi]
+            views = {"wrist": decode_jpeg(obs["images"]["wrist"])}
+            cams = {"wrist": self.kin.wrist_camera(q)}
+            again = self.perc.find(st.target.part_id, views, cams, order=("wrist",))
+            if again is not None and np.linalg.norm(again.xy - st.target.xy) < REFINE_MAX_SHIFT:
+                if st.target.head_known and not again.head_known:  # keep the head direction we already had
+                    again.axis_xy = st.target.axis_xy if again.axis_xy @ st.target.axis_xy >= 0 else -again.axis_xy
+                    again.head_known = True
+                if again.flat_yaw is None:
+                    again.flat_yaw = st.target.flat_yaw
+                st.notes.append(f"goal {st.gi}: refined by {np.linalg.norm(again.xy - st.target.xy) * 1000:.0f} mm")
+                st.target = again
+            if goal["seat"] == "pocket" and st.target.part_id in LARGE_NUTS:
+                stages = nut_pick_stages(self.kin, q, st.target)
+            else:
+                stages = pick_stages(self.kin, q, *self._pinch(goal, st.target))[1:]
+            st.grasp_rot = np.asarray(stages[0].rotation, float)
+            st.grasp_point = np.asarray(stages[0].target, float)
+            st.mover.load(stages)
+            st.phase = "pick"
+
+        if st.phase == "pick":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            if not (0.05 < opening < 0.95):
+                st.notes.append(f"goal {st.gi}: grasp missed (opening {opening:.2f})")
+            goal = st.goals[st.gi]
+            if goal["seat"] == "pocket" and st.target.part_id in LARGE_NUTS and not bs.holding(opening):
+                self._next_goal(st)
+                return self._hold()
+            if goal["seat"] == "tray":
+                x, y, yaw = st.fixture
+                tray = fixture_to_world(keypoint_local3("tray"), x, y, yaw)[:2]
+                ax_local = seat_local("bore_m24") - seat_local("bore_m30")
+                c, s = np.cos(yaw), np.sin(yaw)
+                tray_axis = np.array([c * ax_local[0] - s * ax_local[1], s * ax_local[0] + c * ax_local[1]])
+                stages = place_in_tray_stages(self.kin, q, st.grasp_rot, tray, tray_axis)
+            elif goal["seat"] == "pocket":
+                stages = nut_place_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                          goal_seat(goal, st.target.part_id))
+            elif goal["shape"] == "washer":  # placed from where the pads really closed (hidden_stack)
+                stages = hk.plan_washer_over_bore(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                                  goal_seat(goal, st.target.part_id))
+            else:
+                stages = bolt_insert_stages(self.kin, q, st.target, st.grasp_rot, st.grasp_point, st.fixture,
+                                            goal_seat(goal, st.target.part_id))
+            st.mover.load(stages)
+            st.phase = "place"
+
+        if st.phase == "place":
+            a = st.mover.action(q, opening, st.q_cmd)
+            if a is not None:
+                return self._out(a)
+            st.done_goals.append(st.target.part_id)
+            self._next_goal(st)
+            if st.phase == "go_look":
+                return self._act(st, obs)
+        return self._hold()
+
+    def _pinch(self, goal: dict, part) -> tuple[np.ndarray, np.ndarray]:
+        """Where to close the fingers and the axis to close across."""
+        if goal["seat"] == "pocket" and part.part_id.startswith("nut"):
+            return np.asarray(part.xy), nut_grasp_axis(part)
+        if goal["seat"] == "hole" and part.part_id.startswith("bolt"):
+            return bolt_pinch(part), np.asarray(part.axis_xy)
+        return np.asarray(part.xy), np.asarray(part.axis_xy)
