@@ -276,6 +276,10 @@ _SPACED_MX_RE = re.compile(
     r"\b([mM])(\d{2})(?:\s+[xX]\s*|\s*[xX]\s+)(\d+)\b"
 )
 _MM_SIZE_RE = re.compile(
+    r"\b(\d{2})(?:\s*|-)(?:mm|millimetres?|millimeters?)\b",
+    re.IGNORECASE,
+)
+_MM_SIZE_LEGACY_RE = re.compile(          # before the '24-millimetre' fix (normalise(legacy=True))
     r"\b(\d{2})\s*(?:mm|millimetres?|millimeters?)\b",
     re.IGNORECASE,
 )
@@ -462,7 +466,7 @@ def _strip_polite(text: str) -> str:
     return text
 
 
-def _normalise_metric_sizes(text: str) -> str:
+def _normalise_metric_sizes(text: str, legacy: bool = False) -> str:
     def _fix_mx(m: re.Match[str]) -> str:
         size = int(m.group(2))
         if size not in VALID_KIT_SIZES:
@@ -476,7 +480,7 @@ def _normalise_metric_sizes(text: str) -> str:
         return f"M{size}"
 
     text = _SPACED_MX_RE.sub(_fix_mx, text)
-    return _MM_SIZE_RE.sub(_fix_mm, text)
+    return (_MM_SIZE_LEGACY_RE if legacy else _MM_SIZE_RE).sub(_fix_mm, text)
 
 
 def _normalise_vocab(text: str) -> str:
@@ -613,21 +617,65 @@ def _ensure_stand_pose_after_bolt(text: str) -> str:
 # Public API
 # ---------------------------------------------------------------------------
 
-def normalise(text: str) -> str:
+# Typos in the words the parser keys on ("wahser", "throguh", "stnading"): a word that is not itself one of these
+# and is one edit (a swap of two neighbouring letters; for words of 6+ letters also one letter dropped, added or
+# changed) from exactly one of them is read as that word. Pack wordings have no such words: unchanged.
+# RC_PARSE_TYPOS=0 turns this off.
+TYPO_FIX = __import__("os").environ.get("RC_PARSE_TYPOS", "1") == "1"
+_TYPO_VOCAB = (
+    "washer washers spacer spacers through standing upright around centre center centred centered socket opening "
+    "millimetre millimeter millimetres millimeters pocket pockets recess fixture insert vertical vertically "
+    "matching larger smaller largest smallest shorter longer leaning leave leaving without kindly please screw "
+    "screws fastener bolts stand stands inside place position matches bolt tray hole bore onto ring head nuts "
+    "hexagonal container large").split()
+_TYPO_SET = frozenset(_TYPO_VOCAB)
+_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def _one_edit(a: str, b: str) -> bool:
+    if a == b:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        if len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]:
+            return True                                   # neighbouring letters swapped
+        return len(diff) == 1 and len(a) >= 6             # one letter changed
+    if abs(len(a) - len(b)) != 1 or min(len(a), len(b)) < 6:
+        return False
+    s, l = (a, b) if len(a) < len(b) else (b, a)
+    return any(l[:i] + l[i + 1:] == s for i in range(len(l)))   # one letter dropped or added
+
+
+def _fix_typos(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        w = m.group(0)
+        low = w.lower()
+        if len(low) < 4 or low in _TYPO_SET:
+            return w
+        hits = {v for v in _TYPO_VOCAB if abs(len(v) - len(low)) <= 1 and _one_edit(low, v)}
+        if len(hits) != 1:
+            return w
+        return _match_case(hits.pop(), w)
+    return _WORD_RE.sub(repl, text)
+
+
+def normalise(text: str, legacy: bool = False) -> str:
     """Rewrite an instruction into phrasing ref/instructions.py understands.
 
     Instructions already in ref/instructions.py's vocabulary and structure
     (including every 'source': 'pack' case in out/cases.json) are returned
-    byte-for-byte unchanged.
+    byte-for-byte unchanged. legacy=True: as before the typo and '24-millimetre' fixes.
     """
     if not text or not text.strip():
         return text
 
+    if TYPO_FIX and not legacy:
+        text = _fix_typos(text)
     out = _strip_negations(text)
     if not out:
         return out
     out = _strip_polite(out)
-    out = _normalise_metric_sizes(out)
+    out = _normalise_metric_sizes(out, legacy)
     out = _normalise_vocab(out)
     out = _normalise_pose_and_stack(out)
     out = _rewrite_passive(out)

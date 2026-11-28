@@ -8,7 +8,10 @@ at its task family, decided from the instruction text only (rc_v1's parse_goals;
   m36     any goal puts an M36 nut in its pocket (pocket_36, pair_*_36)     rc_v1 (pocket_act ready)
   pair    a bolt into its bore and a nut into its pocket, both named by size  rc_v1
   tray    every goal is a part into the tray (no pose, no stack)            rc_v1
-  other   the public fixture task (size rules), bore, pocket, ambiguous or empty  rc_v1
+  fixture a bolt into its bore and a nut into its pocket named by rule (the public fixture task)  rc_v1
+  bore    one goal: a bolt into its bore                                    rc_v1
+  pocket  one goal: a nut (M24/M30) into its pocket                         rc_v1
+  other   ambiguous or empty                                                rc_v1
 
 ROUTES is the table: each family lists owners in order of preference, and the first one that loaded and
 accepts the instruction gets the episode (rc_v1 always accepts). Delegates (a delegate that fails to load is
@@ -60,6 +63,7 @@ HOME_Q = np.asarray(CELL["home_q"], float)
 MAX_DELTA = 0.05
 CATCHUP_TOL = 0.002        # rad: a non-synced delegate is asked again once the command is this close to its own
 CATCHUP_MAX_STEPS = 60     # at most this many catch-up steps in a row (contact can keep the command short)
+LEAN_STACK_PLAN = os.environ.get("RC_LEAN_STACK_PLAN", "0") == "1"   # lean_stack's wrist-survey washer plan (see load_lean_stack)
 
 # family -> owners in order of preference: the first one that loaded and accepts the instruction gets the
 # episode; rc_v1 always accepts (and takes anything no listed owner could). Chosen from measured mean points
@@ -72,7 +76,12 @@ CATCHUP_MAX_STEPS = 60     # at most this many catch-up steps in a row (contact 
 #   stack  lean_stack (da1ca2d) 9/16 = 44.1 on stack_24/30 0:8 vs rc_v1 final-2048 13dd9b3 1/16 = 7.8 on the same
 #          starts, 0 stops (stack_act 83e402b: 1/16 = 9.9)
 ROUTES = {"ring": ("rc_v1",), "stand": ("rc_v1",), "stack": ("lean_stack",), "tray": ("rc_v1",),
-          "m36": ("rc_v1",), "pair": ("rc_v1",), "other": ("rc_v1",)}
+          "m36": ("rc_v1",), "pair": ("rc_v1",), "fixture": ("rc_v1",), "bore": ("rc_v1",), "pocket": ("rc_v1",),
+          "other": ("rc_v1",)}
+# Families family() can return. "fixture", "bore" and "pocket" were one "other" row before (same owner, rc_v1):
+# split so a per-task specialist can get its own row; "other" is now only what fits no family (ambiguous, empty).
+# A row can also be keyed by task_key() ("pair_24_36_nb", "bore_16", "stack_30"): that row wins over its family's.
+FINE_FAMILIES = ("ring", "stand", "stack", "m36", "pair", "tray", "fixture", "bore", "pocket", "other")
 
 
 def family(instruction: str) -> str:
@@ -81,6 +90,11 @@ def family(instruction: str) -> str:
         goals = parse_goals(instruction or "")
     except Exception:
         return "other"
+    return family_of(goals)
+
+
+def family_of(goals: list[dict]) -> str:
+    """The task family a list of parser goals describes (see FINE_FAMILIES)."""
     if not goals:
         return "other"
     if len(goals) == 1:
@@ -97,12 +111,40 @@ def family(instruction: str) -> str:
         return "m36"      # an M36 nut into its pocket, alone or with a bolt (pocket_36, pair_*_36)
     if (len(goals) == 2 and {g["shape"] for g in goals} == {"bolt", "nut"}
             and all(g.get("seat") == ("hole" if g["shape"] == "bolt" else "pocket") and not g.get("on")
-                    and g.get("size_mm") and not g.get("size") and not g.get("near") for g in goals)):
-        return "pair"     # a bolt and a nut both named by size ("the M16 bolt ... the M30 nut"); the public
-        # fixture task names them by rule ("the smaller bolt", "the nut") and stays in "other"
+                    for g in goals)):
+        if all(g.get("size_mm") and not g.get("size") and not g.get("near") for g in goals):
+            return "pair"     # a bolt and a nut both named by size ("the M16 bolt ... the M30 nut")
+        return "fixture"      # the public fixture task names them by rule ("the smaller bolt", "the nut")
     if all(g.get("seat") == "tray" and not g.get("pose") and not g.get("on") for g in goals):
         return "tray"
+    if len(goals) == 1 and not goals[0].get("on") and not goals[0].get("pose"):
+        g = goals[0]
+        if g["shape"] == "bolt" and g.get("seat") == "hole":
+            return "bore"
+        if g["shape"] == "nut" and g.get("seat") == "pocket":
+            return "pocket"
     return "other"
+
+
+def task_key(goals: list[dict]) -> str:
+    """A finer label than the family, for per-task rows and logs: the family plus the sizes the words name and,
+    for a pair, the order ("pair_16_24_nb": nut first; "_bn": bolt first; "_any": no order)."""
+    fam = family_of(goals)
+
+    def size(g):
+        return g.get("size_mm") or g.get("seat_mm") or g.get("on_mm")
+
+    if fam in ("pair", "m36") and len(goals) == 2 and {g["shape"] for g in goals} == {"bolt", "nut"}:
+        bolt = next(g for g in goals if g["shape"] == "bolt")
+        nut = next(g for g in goals if g["shape"] == "nut")
+        order = "any" if not any(g.get("ordered") for g in goals) else ("bn" if goals[0] is bolt else "nb")
+        return f"pair_{size(bolt) or 'x'}_{size(nut) or 'x'}_{order}"
+    if fam in ("stack", "ring", "stand", "bore", "pocket", "m36") and goals:
+        g = goals[-1] if fam == "stack" else goals[0]
+        s = (g.get("on_mm") if fam == "ring" else size(g)) or goals[0].get("seat_mm")
+        fam = "pocket" if fam == "m36" else fam     # one goal: the M36 nut alone (pocket_36)
+        return f"{fam}_{s}" if s else fam
+    return fam
 
 
 def routes() -> dict[str, tuple[str, ...]]:
@@ -111,7 +153,7 @@ def routes() -> dict[str, tuple[str, ...]]:
     for item in os.environ.get("RC_ROUTER_TABLE", "").split(","):
         if "=" in item:
             fam, owners = (s.strip() for s in item.split("=", 1))
-            if fam in table and owners:
+            if owners and (fam in table or fam.split("_")[0] in table):
                 table[fam] = tuple(o.strip() for o in owners.split(">") if o.strip())
     return table
 
@@ -208,6 +250,26 @@ def load_lean_stack(weights_root: str):
     from .stack_goal import hidden_stack as stack_hk
 
     class RouterLeanStack(LeanStackPolicy):
+        def act(self, obs):
+            # CombinedPolicy.act without its is_ring() branch: the router sends lean_stack stack instructions only,
+            # and its ring policy is not loaded here (pol.ring is None), so a stack wording that is_ring() also
+            # matches ("...the washer over the M30 opening, then place the bolt through its centre") would crash
+            # into rc_v1 instead of running the stack plan.
+            with self.action_lock:
+                action = NataliePolicyV1.act(self, obs)
+                st = self.episodes[str(obs["episode_id"])]
+                first_hold = getattr(st, "first_terminal_hold", None)
+                if first_hold is not None and obs["step"] >= first_hold:
+                    return {"type": "action_chunk", "actions": [action] * 16}
+                return action
+
+        def _stack_size(self, goals, obs):
+            # RC_LEAN_STACK_PLAN=0 (measurement switch, default on): no wrist-survey washer plan; the episode runs
+            # the bundle's own rc_v1 path (goal pictures, its large-bolt hidden_stack), as an unparsed wording did.
+            if not LEAN_STACK_PLAN:
+                return None
+            return super()._stack_size(goals, obs)
+
         def _act(self, st, obs):
             saved = rc_policy.hk
             rc_policy.hk = stack_hk
@@ -215,6 +277,9 @@ def load_lean_stack(weights_root: str):
                 return super()._act(st, obs)
             finally:
                 rc_policy.hk = saved
+                if not getattr(st, "lean_plan_noted", False) and str(getattr(st, "phase", "")).startswith("stack-"):
+                    st.lean_plan_noted = True       # which inner plan ran, for the evaluation tools
+                    st.notes.append("lean_stack: wrist-survey washer plan")
 
     folder = os.path.join(weights_root, "lean_stack")
     files = ("m36_pose.pt", "m30_pose.pt", "stack_pose.npz", "stack_goal.npz", "face_scan.npz")
@@ -446,9 +511,14 @@ class RouterPolicy(Policy):
         raise KeyError(f"unknown delegate {name}")
 
     def owner(self, instruction: str) -> tuple[str, str]:
-        """(family, owner) for an instruction: the family's first owner that loaded and accepts it."""
-        fam = family(instruction)
-        for name in self.routes.get(fam, ("rc_v1",)):
+        """(family, owner) for an instruction: the first owner that loaded and accepts it, from the task_key() row
+        when the table has one, else from the family's row."""
+        try:
+            goals = parse_goals(instruction or "")
+        except Exception:
+            goals = []
+        fam = family_of(goals)
+        for name in self.routes.get(task_key(goals), self.routes.get(fam, ("rc_v1",))):
             if name == "rc_v1":
                 return fam, "rc_v1"
             d = self.delegates.get(name)
