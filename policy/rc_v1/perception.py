@@ -77,7 +77,7 @@ class Perception:
 
     # ------------------------------------------------------------------ raw detections
     def detect_parts(self, img: np.ndarray, camera: str, conf: float = 0.25) -> list[Instance]:
-        r = self.parts.predict(img, imgsz=640, conf=conf, retina_masks=True, verbose=False, device=self.device)[0]
+        r = self.parts.predict(img, imgsz=self.parts.overrides.get("imgsz", 640), conf=conf, retina_masks=True, verbose=False, device=self.device)[0]
         out = []
         if r.masks is None:
             return out
