@@ -1,5 +1,5 @@
-# Copied unchanged from keanu/perception@dbeacaf experiments/strategies/bolt_strategies.py (Keanu's standing and
-# leaning bolt grasps, all three sizes). Keep in sync with that branch.
+# Copied unchanged from keanu/perception@8711f1b experiments/strategies/bolt_strategies.py (Keanu's standing and
+# leaning bolt grasps, all three sizes, looser standing/lying fit for mask-derived pixels). Keep in sync.
 """Standing and leaning bolt grasps as Stage lists for the rc_v1 strategy interface. Numpy only.
 
     plan(kin, q, part, seat, fixture) -> list[Stage]
@@ -33,6 +33,7 @@ STANDING, LEANING, LYING = "standing", "leaning", "lying"
 
 LYING_FIT = 0.012            # metres: lying fits when the cut points are within this of the drawn length
 STANDING_FIT = 0.010         # metres: standing fits when the tip is within this of straight above the head
+LOOSE_FIT = 2.5              # times its tolerance: the nearest of standing and lying is still taken up to here
 LEAN_TILT_RANGE = (math.radians(8.0), math.radians(75.0))   # tilts searched for the leaning hypothesis
 LEAN_SCAN_STEPS = 135        # half-degree steps across that range
 LEAN_FIT = 0.004             # metres: without an exact solution, the closest tilt must be this near
@@ -231,6 +232,17 @@ def reconstruct(camera, head_px, tip_px, drawing: BoltDrawing, table_z: float = 
         return result(STANDING, np.array([*xy, standing_head[2]]), np.array([*xy, standing_tip[2]]), 0.0, also_lying)
     if lying_fits:
         return result(LYING, lying_head, lying_tip, drawing.lying_tilt, ())
+    # Nothing fits inside its tolerance. Head and tip pixels taken from a mask are a few pixels less exact
+    # than keypoints (a standing M30 came out 15 to 17 mm off straight, against a 10 mm tolerance, and was
+    # then treated as lying and missed). Take the nearer of standing and lying when it is within
+    # LOOSE_FIT times its tolerance, and list the other so the caller can fall back.
+    loose = {STANDING: fits[STANDING] / STANDING_FIT, LYING: fits[LYING] / LYING_FIT}
+    nearest = min(loose, key=loose.get)
+    if loose[nearest] <= LOOSE_FIT:
+        if nearest == STANDING:
+            xy = 0.5 * (standing_head[:2] + standing_tip[:2])
+            return result(STANDING, np.array([*xy, standing_head[2]]), np.array([*xy, standing_tip[2]]), 0.0, (LYING,))
+        return result(LYING, lying_head, lying_tip, drawing.lying_tilt, (STANDING,))
     raise ValueError(f"the head and tip pixels fit no resting pose of this bolt (misfit in metres: {rounded})")
 
 
