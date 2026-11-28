@@ -216,7 +216,7 @@ class NataliePolicyV1(Policy):
                     if not same:
                         ests.append(e)
                     elif cam_name == same[0].source and e.conf > same[0].conf:
-                        ests[ests.index(same[0])] = e
+                        ests[next(i for i, o in enumerate(ests) if o is same[0])] = e  # identity: == on arrays raises
         classical = None
         if CLASSICAL_VETO and ests:
             classical = self.perc.classical_parts(views, cams, fixture)
