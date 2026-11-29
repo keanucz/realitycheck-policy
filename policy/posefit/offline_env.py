@@ -14,6 +14,7 @@ Provides:
 from __future__ import annotations
 
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
@@ -1314,6 +1315,16 @@ class OfflineEnvAdapter:
             return np.array([float(pos[0]), float(pos[1]), z_flat], dtype=float), Rz(yaw)
         return np.array([float(pos[0]), float(pos[1]), 0.5 * part.thickness], dtype=float), np.eye(3)
 
+    def _grip_y_offset(self, pid: str | None = None) -> float:
+        tid = getattr(self, "task_id", None)
+        ids = [a.strip() for a in os.environ.get("RC_GRIP_Y_TASKS", "bolt_and_nut_to_fixture,1").split(",") if a.strip()]
+        if not (tid is None or "*" in ids or str(tid) in ids):
+            return 0.0
+        if pid is not None and pid in self._parts and os.environ.get("RC_GRIP_Y_BOLTS", "0") != "1":
+            if self._parts[pid].part.shape == "bolt":
+                return 0.0
+        return float(os.environ.get("RC_GRIP_Y_M", "0.00070"))
+
     def _latch_nearest_part(self) -> None:
         if not self._part_poses:
             return
@@ -1335,7 +1346,7 @@ class OfflineEnvAdapter:
         R_local = hand_rot.T @ prot
         # Parallel jaws center the grasped part laterally along hand +y when grasping from above
         if hand_rot[2, 2] < -0.7:
-            p_local[1] = 0.0
+            p_local[1] = self._grip_y_offset(best_id)
         self._held_part = best_id
         self._held_local = (p_local, R_local)
         self._pre_grasp_pose = (ppos.copy(), prot.copy())
@@ -1360,7 +1371,7 @@ class OfflineEnvAdapter:
                 ppos, prot = self._pre_grasp_pose
                 if hand_rot[2, 2] < -0.85 and abs(float(prot[2, 2])) > 0.85:
                     p_local = hand_rot.T @ (ppos - hand_pos)
-                    p_local[1] = 0.0
+                    p_local[1] = self._grip_y_offset(self._held_part)
                     self._held_local = (p_local, hand_rot.T @ prot)
         else:
             if self._prev_grip_cmd < 0.5 and self._held_part is not None:
