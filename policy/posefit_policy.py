@@ -256,6 +256,11 @@ class PoseFitPolicy(Policy):
         pid = self._env._last_released_part
         if pid is None or pid == self._refit_done_for or self._env._held_part is not None:
             return
+        _tid = getattr(self, "_task_id", None)
+        _tnr_ids = [a.strip() for a in os.environ.get("RC_TIP_REFIT_TASKS", "bolt_and_nut_to_fixture,4").split(",") if a.strip()]
+        _tnr = os.environ.get("RC_TIP_REFIT", "1") != "0" and (_tid is None or "*" in _tnr_ids or str(_tid) in _tnr_ids)
+        if _tnr and not stage.startswith(f"{pid}_"):
+            return
         proprio = obs["proprio"]
         if float(proprio["gripper"]) < 0.85:
             return
@@ -264,8 +269,9 @@ class PoseFitPolicy(Policy):
         # Trigger once arm has lifted back above drop spot and rotated to face down
         if hand_pos[2] > 0.24 and hand_rot[2, 2] < -0.80 and qvel_norm < 0.20:
             rgb = decode_jpeg_rgb(obs["images"]["wrist"])
-            self._env.refit_part_from_wrist(pid, rgb, self._perc)
-            self._refit_done_for = pid
+            ok = self._env.refit_part_from_wrist(pid, rgb, self._perc)
+            if ok or not _tnr:
+                self._refit_done_for = pid
 
     def act(self, obs: dict[str, Any]) -> dict[str, Any]:
         from policy.posefit.offline_env import SURVEY_WAYPOINTS, SurveyFrame

@@ -1039,6 +1039,9 @@ class GeneralController:
             pos, rot = env.part_pose(part_id)
             if abs(rot[2, 2]) >= 0.50:
                 return
+            _tnr = os.environ.get("RC_TIP_REFIT", "1") != "0" and self._task_gated("RC_TIP_REFIT_TASKS", "bolt_and_nut_to_fixture,4")
+            if _tnr and hasattr(env, "_last_released_part"):
+                env._last_released_part = None
             part = env._parts[part_id].part  # noqa: SLF001
             # Push the top rim of the unstable on-edge hex nut away from the fixture to tip it flat in place (~60 st vs ~200 st)
             n_xy = unit(np.array([rot[0, 2], rot[1, 2], 0.0]))
@@ -1064,8 +1067,15 @@ class GeneralController:
             if hasattr(env, "_part_poses") and part_id in env._part_poses:
                 prior_p, prior_r = env._part_poses[part_id]
                 env._part_poses[part_id] = (np.array([pos[0] + 0.025 * push_dir[0], pos[1] + 0.025 * push_dir[1], 0.5 * part.thickness], dtype=float), prior_r)
-            yield from self._go(np.r_[pos[:2] + 0.015 * push_dir, 0.265], R0, 1.0, tol=0.015, timeout=50)
-            yield from arm.hold(arm.pos, R0, 1.0, 6)
+            if _tnr:
+                # Wrist cam sits at hand (-0.110, +0.014, -0.066) tilted 22.5 deg toward hand +x -> optical center hits table at +0.033*R0[:2,0] at z=0.292m.
+                # Center the tipped nut in the wrist FOV and hold 14 steps so 2F-140 opens >=0.85 & qvel settles for refit_part_from_wrist.
+                look_xy = pos[:2] + 0.025 * push_dir - 0.030 * R0[:2, 0]
+                yield from self._go(np.r_[look_xy, 0.292], R0, 1.0, tol=0.012, timeout=55)
+                yield from arm.hold(arm.pos, R0, 1.0, 14)
+            else:
+                yield from self._go(np.r_[pos[:2] + 0.015 * push_dir, 0.265], R0, 1.0, tol=0.015, timeout=50)
+                yield from arm.hold(arm.pos, R0, 1.0, 6)
             return
         lift_z = 0.30
         for attempt in range(MAX_GRASP_RETRIES + 1):
