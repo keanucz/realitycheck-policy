@@ -1,0 +1,34 @@
+{
+  "task_id": "h3_stand_bolt_tray",
+  "kind": "tabletop",
+  "visibility": "hidden",
+  "wire_id": "3",
+  "instructions": [
+    "Stand the bolt upright on its head inside the tray.",
+    "Pick up the bolt and place it standing on its head in the tray.",
+    "Stand the M30 bolt vertically on its head in the fixture tray."
+  ],
+  "clutter": [
+    {"part": "nut_m12"},
+    {"part": "nut_m16"}
+  ],
+  "description": "Hidden Pattern 3: stand M30x100 bolt upright on its head (shank up, within 10 deg of vertical) inside the tray.",
+  "parts": [
+    {
+      "id": "bolt",
+      "part": "bolt_m30x100",
+      "spawn": {
+        "xy": [0.68, -0.22],
+        "jitter": [0.04, 0.03],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 45,
+        "pose": {"lying": 7, "leaning": 3}
+      }
+    }
+  ],
+  "goals": [
+    {"part": "bolt", "seat": "tray", "pose": "standing"}
+  ],
+  "decoys": [],
+  "ordered": false
+}

@@ -1,0 +1,36 @@
+{
+  "task_id": "h2_m30_bore",
+  "kind": "tabletop",
+  "visibility": "hidden",
+  "wire_id": "2",
+  "instructions": [
+    "Insert the bolt into the hole that matches its size.",
+    "Put the M30 bolt into the M30 bore.",
+    "Seat the bolt in its matching hole.",
+    "Pick up the bolt and insert it into the bore that matches its size.",
+    "Place the M30 bolt head-up into its matching hole."
+  ],
+  "clutter": [
+    {"part": "nut_m12"},
+    {"part": "nut_m16"},
+    {"part": "washer_m16"}
+  ],
+  "description": "H2 local proxy: M30x100 bolt -> bore_m30 with lying, leaning, and standing starts.",
+  "parts": [
+    {
+      "id": "bolt",
+      "part": "bolt_m30x100",
+      "spawn": {
+        "xy": [0.72, -0.22],
+        "jitter": [0.05, 0.05],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 180,
+        "pose": {"lying": 2, "leaning": 1, "standing": 1}
+      }
+    }
+  ],
+  "goals": [
+    {"part": "bolt", "seat": "bore_m30"}
+  ],
+  "ordered": false
+}

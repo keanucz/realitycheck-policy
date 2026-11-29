@@ -1,0 +1,44 @@
+{
+  "task_id": "h2_washer_on_bolt",
+  "kind": "tabletop",
+  "visibility": "hidden",
+  "wire_id": "2",
+  "instructions": [
+    "Place the washer over the standing bolt so it rests flat on the bolt head without knocking the bolt over.",
+    "Drop the washer onto the upright bolt's shank without moving the bolt.",
+    "Thread the M33 washer around the standing M30 bolt."
+  ],
+  "clutter": [
+    {"part": "nut_m12"},
+    {"part": "nut_m16"}
+  ],
+  "description": "Hidden Pattern 2: ring toss — M30x100 bolt starts standing on head; place M33 washer around its shank without nudging > 3 cm.",
+  "parts": [
+    {
+      "id": "bolt",
+      "part": "bolt_m30x100",
+      "spawn": {
+        "xy": [0.64, -0.20],
+        "jitter": [0.04, 0.03],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 180,
+        "pose": {"standing": 1}
+      }
+    },
+    {
+      "id": "washer",
+      "part": "washer_m33",
+      "spawn": {
+        "xy": [0.86, -0.15],
+        "jitter": [0.03, 0.03],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 180
+      }
+    }
+  ],
+  "goals": [
+    {"part": "washer", "on": "bolt"}
+  ],
+  "decoys": [],
+  "ordered": false
+}

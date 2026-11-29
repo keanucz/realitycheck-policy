@@ -1,0 +1,2204 @@
+{
+  "summary": {
+    "exact": {
+      "task_means": {
+        "P1": 95.98473961524815,
+        "P2": 68.76988713881964,
+        "H1": 41.025348712804714,
+        "H2": 78.35239033224028,
+        "H3": 51.14135702617024,
+        "H4": 79.20569463942174
+      },
+      "weighted": 67.41772660250291
+    },
+    "noise_2mm_1deg": {
+      "task_means": {
+        "P1": 96.54838778444162,
+        "P2": 59.43819367513938,
+        "H1": 50.95578091835969,
+        "H2": 83.52332985931744,
+        "H3": 51.15313551722007,
+        "H4": 68.6748682754666
+      },
+      "weighted": 67.18090666439083
+    }
+  },
+  "rows": [
+    {
+      "task": "P1",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 99.73931188332412,
+      "steps": 216,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 23.03,
+        "momentum_kg_m_s": 2.29,
+        "power_w": 19.52
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 93.27939254213696,
+      "steps": 338,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 117.55,
+        "momentum_kg_m_s": 2.53,
+        "power_w": 19.54
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 98.21928094887363,
+      "steps": 240,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 36.85,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 18.63
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 93.02553935793783,
+      "steps": 344,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 113.19,
+        "momentum_kg_m_s": 2.41,
+        "power_w": 17.81
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 98.040061868901,
+      "steps": 243,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 38.75,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 18.58
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 94.15935735211525,
+      "steps": 318,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 83.41,
+        "momentum_kg_m_s": 2.35,
+        "power_w": 17.27
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 97.74622380109005,
+      "steps": 248,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 34.63,
+        "momentum_kg_m_s": 2.29,
+        "power_w": 21.64
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 93.66874916760639,
+      "steps": 329,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 126.15,
+        "momentum_kg_m_s": 2.62,
+        "power_w": 22.21
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 78.84563743401542,
+      "steps": 908,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.84,
+        "momentum_kg_m_s": 3.5,
+        "power_w": 41.28
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 74.9839866186524,
+      "steps": 674,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.303,
+      "safety_peaks": {
+        "tcp_force_n": 63.82,
+        "momentum_kg_m_s": 3.82,
+        "power_w": 35.22
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 75.73269950582511,
+      "steps": 802,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.99,
+        "momentum_kg_m_s": 4.52,
+        "power_w": 51.5
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 72.78899807132683,
+      "steps": 1107,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 62.16,
+        "momentum_kg_m_s": 3.76,
+        "power_w": 45.3
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 81.0644115960018,
+      "steps": 535,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 74.94,
+        "momentum_kg_m_s": 4.32,
+        "power_w": 27.63
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 74.55612295300358,
+      "steps": 927,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 96.18,
+        "momentum_kg_m_s": 3.71,
+        "power_w": 48.05
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 84.11406076731012,
+      "steps": 638,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.303,
+      "safety_peaks": {
+        "tcp_force_n": 68.81,
+        "momentum_kg_m_s": 3.84,
+        "power_w": 40.39
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 8.073180164421867,
+      "steps": 1200,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 99.29,
+        "momentum_kg_m_s": 4.19,
+        "power_w": 57.07
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 0.0,
+      "steps": 1200,
+      "stage": "target_nut_grasp",
+      "retries": 3,
+      "goals": [
+        false,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 142.65,
+        "momentum_kg_m_s": 4.01,
+        "power_w": 35.51
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 79.47703998065691,
+      "steps": 510,
+      "stage": "target_bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 93.42,
+        "momentum_kg_m_s": 4.07,
+        "power_w": 37.75
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 8.994766022757442,
+      "steps": 1200,
+      "stage": "done",
+      "retries": 0,
+      "goals": [
+        false,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 119.66,
+        "momentum_kg_m_s": 3.9,
+        "power_w": 50.31
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 9.270909224069676,
+      "steps": 1200,
+      "stage": "done",
+      "retries": 1,
+      "goals": [
+        false,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 112.91,
+        "momentum_kg_m_s": 6.89,
+        "power_w": 65.63
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 79.20400964180018,
+      "steps": 651,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 106.44,
+        "momentum_kg_m_s": 3.81,
+        "power_w": 39.39
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.28402715973878,
+      "steps": 1009,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 94.72,
+        "momentum_kg_m_s": 6.82,
+        "power_w": 76.03
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 77.97203767341472,
+      "steps": 580,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 94.32,
+        "momentum_kg_m_s": 6.86,
+        "power_w": 69.6
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 0.0,
+      "steps": 1200,
+      "stage": "target_bolt_turn",
+      "retries": 3,
+      "goals": [
+        false,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 149.3,
+        "momentum_kg_m_s": 2.5,
+        "power_w": 22.84
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.4808169574745,
+      "steps": 542,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 9.89,
+        "momentum_kg_m_s": 4.14,
+        "power_w": 29.35
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 96.36061549576029,
+      "steps": 273,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 2.75,
+        "momentum_kg_m_s": 2.82,
+        "power_w": 15.55
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.98886808990953,
+      "steps": 471,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 7.07,
+        "momentum_kg_m_s": 3.58,
+        "power_w": 23.65
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 76.8468896884022,
+      "steps": 284,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 8.12,
+        "momentum_kg_m_s": 3.43,
+        "power_w": 27.53
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 78.20851303066183,
+      "steps": 557,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 6.89,
+        "momentum_kg_m_s": 3.6,
+        "power_w": 44.61
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 75.88767134298942,
+      "steps": 568,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 4.78,
+        "momentum_kg_m_s": 4.18,
+        "power_w": 52.3
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 75.70683028607074,
+      "steps": 287,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 7.83,
+        "momentum_kg_m_s": 3.4,
+        "power_w": 27.15
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 76.33891776665361,
+      "steps": 539,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 10.06,
+        "momentum_kg_m_s": 4.16,
+        "power_w": 30.94
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 8.93323176068943,
+      "steps": 1200,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.26,
+        "momentum_kg_m_s": 3.67,
+        "power_w": 43.44
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 77.8379280894263,
+      "steps": 480,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 126.33,
+        "momentum_kg_m_s": 3.79,
+        "power_w": 34.67
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 74.24896699698729,
+      "steps": 915,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 73.3,
+        "momentum_kg_m_s": 4.52,
+        "power_w": 62.31
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.94762960622832,
+      "steps": 771,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.83,
+        "momentum_kg_m_s": 3.57,
+        "power_w": 43.52
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 80.2710780217546,
+      "steps": 474,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 71.3,
+        "momentum_kg_m_s": 3.65,
+        "power_w": 34.19
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 9.43249563303716,
+      "steps": 1200,
+      "stage": "done",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.305,
+      "safety_peaks": {
+        "tcp_force_n": 66.01,
+        "momentum_kg_m_s": 3.96,
+        "power_w": 43.13
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 75.09339365783511,
+      "steps": 446,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 70.31,
+        "momentum_kg_m_s": 4.0,
+        "power_w": 43.2
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": false,
+      "score": 9.366132443403695,
+      "steps": 1200,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.78,
+        "momentum_kg_m_s": 4.11,
+        "power_w": 54.89
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 100,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.85955494343511,
+      "steps": 1056,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.46,
+        "momentum_kg_m_s": 4.52,
+        "power_w": 62.46
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 101,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 82.72757453211784,
+      "steps": 547,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 117.61,
+        "momentum_kg_m_s": 2.43,
+        "power_w": 19.08
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 102,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 86.09877617772374,
+      "steps": 556,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 137.81,
+        "momentum_kg_m_s": 2.62,
+        "power_w": 24.03
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 103,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 72.47634918718126,
+      "steps": 993,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 106.79,
+        "momentum_kg_m_s": 3.53,
+        "power_w": 39.99
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 104,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 75.80847961139298,
+      "steps": 537,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 145.55,
+        "momentum_kg_m_s": 2.55,
+        "power_w": 23.21
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 105,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 86.33421667703324,
+      "steps": 547,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 91.62,
+        "momentum_kg_m_s": 2.44,
+        "power_w": 20.43
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 106,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 82.53597016467529,
+      "steps": 537,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 121.2,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 21.29
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 107,
+      "mm": 0.0,
+      "deg": 0.0,
+      "success": true,
+      "score": 73.80463582181443,
+      "steps": 987,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 167.59,
+        "momentum_kg_m_s": 3.69,
+        "power_w": 38.07
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 99.73931188332412,
+      "steps": 216,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 23.03,
+        "momentum_kg_m_s": 2.3,
+        "power_w": 19.53
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 93.19427754358179,
+      "steps": 340,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 116.51,
+        "momentum_kg_m_s": 2.51,
+        "power_w": 19.58
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 100.92194069952232,
+      "steps": 199,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 56.31,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 19.34
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 93.02553935793783,
+      "steps": 344,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 113.24,
+        "momentum_kg_m_s": 2.41,
+        "power_w": 17.75
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 100.07719501788696,
+      "steps": 211,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 54.59,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 19.05
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 94.15935735211525,
+      "steps": 318,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 83.38,
+        "momentum_kg_m_s": 2.36,
+        "power_w": 17.35
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 97.688167584278,
+      "steps": 249,
+      "stage": "bolt_tray_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 35.85,
+        "momentum_kg_m_s": 2.29,
+        "power_w": 21.57
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P1",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 93.58131283688664,
+      "steps": 331,
+      "stage": "washer_place",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 77.04,
+        "momentum_kg_m_s": 2.61,
+        "power_w": 21.55
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 75.94537647949966,
+      "steps": 915,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 98.56,
+        "momentum_kg_m_s": 3.38,
+        "power_w": 41.58
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 77.98375555569794,
+      "steps": 675,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.308,
+      "safety_peaks": {
+        "tcp_force_n": 61.07,
+        "momentum_kg_m_s": 3.9,
+        "power_w": 36.88
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 75.83188197484142,
+      "steps": 822,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.96,
+        "momentum_kg_m_s": 3.66,
+        "power_w": 28.04
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 72.48962265076887,
+      "steps": 1119,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 67.97,
+        "momentum_kg_m_s": 3.73,
+        "power_w": 43.94
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 85.08918394350506,
+      "steps": 536,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 78.39,
+        "momentum_kg_m_s": 4.32,
+        "power_w": 27.58
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 0.0,
+      "steps": 1200,
+      "stage": "small_bolt_grasp",
+      "retries": 2,
+      "goals": [
+        false,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 146.01,
+        "momentum_kg_m_s": 2.7,
+        "power_w": 20.94
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 79.90980392567582,
+      "steps": 639,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.303,
+      "safety_peaks": {
+        "tcp_force_n": 57.72,
+        "momentum_kg_m_s": 3.82,
+        "power_w": 40.3
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "P2",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 8.255924871126252,
+      "steps": 1200,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.303,
+      "safety_peaks": {
+        "tcp_force_n": 97.84,
+        "momentum_kg_m_s": 4.21,
+        "power_w": 57.28
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 74.19648382614612,
+      "steps": 1013,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 115.72,
+        "momentum_kg_m_s": 3.85,
+        "power_w": 46.21
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 78.08814884773433,
+      "steps": 500,
+      "stage": "target_bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 91.2,
+        "momentum_kg_m_s": 4.12,
+        "power_w": 38.11
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 9.02181357603374,
+      "steps": 1200,
+      "stage": "done",
+      "retries": 0,
+      "goals": [
+        false,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 107.48,
+        "momentum_kg_m_s": 3.9,
+        "power_w": 50.1
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 8.272852239673709,
+      "steps": 1200,
+      "stage": "target_nut_grasp",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 95.84,
+        "momentum_kg_m_s": 6.8,
+        "power_w": 67.29
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 79.01656171531818,
+      "steps": 651,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 110.2,
+        "momentum_kg_m_s": 3.85,
+        "power_w": 39.89
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 75.9046605162773,
+      "steps": 868,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 106.86,
+        "momentum_kg_m_s": 6.77,
+        "power_w": 77.31
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 83.14572662569414,
+      "steps": 580,
+      "stage": "target_nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 88.16,
+        "momentum_kg_m_s": 6.83,
+        "power_w": 69.59
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H1",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 0.0,
+      "steps": 1200,
+      "stage": "target_bolt_grasp",
+      "retries": 2,
+      "goals": [
+        false,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 178.54,
+        "momentum_kg_m_s": 2.5,
+        "power_w": 22.19
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 85.76631494500023,
+      "steps": 541,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 6.31,
+        "momentum_kg_m_s": 4.14,
+        "power_w": 29.22
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 76.25557757363251,
+      "steps": 273,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 10.18,
+        "momentum_kg_m_s": 2.78,
+        "power_w": 15.63
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 81.81868178821225,
+      "steps": 469,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 8.91,
+        "momentum_kg_m_s": 3.58,
+        "power_w": 24.1
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 95.79071570991198,
+      "steps": 284,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 4.19,
+        "momentum_kg_m_s": 3.42,
+        "power_w": 27.37
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 80.87802814372864,
+      "steps": 531,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 7.82,
+        "momentum_kg_m_s": 2.94,
+        "power_w": 26.43
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 73.31980000600146,
+      "steps": 562,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 4.59,
+        "momentum_kg_m_s": 3.92,
+        "power_w": 53.39
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 93.31703475579452,
+      "steps": 287,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 6.37,
+        "momentum_kg_m_s": 3.41,
+        "power_w": 27.24
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H2",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 81.0404859522579,
+      "steps": 540,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 9.08,
+        "momentum_kg_m_s": 4.17,
+        "power_w": 30.39
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 9.134761188754945,
+      "steps": 1200,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 152.34,
+        "momentum_kg_m_s": 3.66,
+        "power_w": 42.94
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 72.22132949904534,
+      "steps": 690,
+      "stage": "done",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 61.83,
+        "momentum_kg_m_s": 3.86,
+        "power_w": 42.81
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 73.42575756585849,
+      "steps": 902,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 73.64,
+        "momentum_kg_m_s": 4.5,
+        "power_w": 61.84
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 81.95488958190047,
+      "steps": 741,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 97.32,
+        "momentum_kg_m_s": 4.08,
+        "power_w": 55.26
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 79.49931110237596,
+      "steps": 478,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 71.34,
+        "momentum_kg_m_s": 3.65,
+        "power_w": 34.31
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 9.397209113668492,
+      "steps": 1200,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.307,
+      "safety_peaks": {
+        "tcp_force_n": 109.37,
+        "momentum_kg_m_s": 3.87,
+        "power_w": 42.6
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 74.21370397194907,
+      "steps": 465,
+      "stage": "bolt_insert",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 68.46,
+        "momentum_kg_m_s": 3.98,
+        "power_w": 43.03
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H3",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 9.378122114207772,
+      "steps": 1200,
+      "stage": "bolt_insert",
+      "retries": 1,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 99.53,
+        "momentum_kg_m_s": 4.12,
+        "power_w": 54.57
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 100,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 72.40473258442903,
+      "steps": 953,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 90.58,
+        "momentum_kg_m_s": 4.5,
+        "power_w": 61.91
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 101,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 85.70008194420849,
+      "steps": 547,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 117.77,
+        "momentum_kg_m_s": 2.43,
+        "power_w": 19.24
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 102,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 77.38515632604555,
+      "steps": 557,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 145.71,
+        "momentum_kg_m_s": 2.64,
+        "power_w": 24.05
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 103,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 72.54469676900662,
+      "steps": 1002,
+      "stage": "done",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 124.25,
+        "momentum_kg_m_s": 3.54,
+        "power_w": 40.26
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 104,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": false,
+      "score": 9.622886280508991,
+      "steps": 1200,
+      "stage": "done",
+      "retries": 0,
+      "goals": [
+        true,
+        false
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 115.74,
+        "momentum_kg_m_s": 2.55,
+        "power_w": 24.91
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 105,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 78.19875367953725,
+      "steps": 543,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 110.52,
+        "momentum_kg_m_s": 2.44,
+        "power_w": 21.01
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 106,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 77.87110134687245,
+      "steps": 534,
+      "stage": "nut_place",
+      "retries": 0,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 121.26,
+        "momentum_kg_m_s": 2.48,
+        "power_w": 21.39
+      },
+      "protective_stop": null
+    },
+    {
+      "task": "H4",
+      "seed": 107,
+      "mm": 2.0,
+      "deg": 1.0,
+      "success": true,
+      "score": 75.67153727312429,
+      "steps": 984,
+      "stage": "nut_place",
+      "retries": 1,
+      "goals": [
+        true,
+        true
+      ],
+      "decoys_clear": true,
+      "peak_flange_speed": 0.3,
+      "safety_peaks": {
+        "tcp_force_n": 93.04,
+        "momentum_kg_m_s": 3.7,
+        "power_w": 38.44
+      },
+      "protective_stop": null
+    }
+  ]
+}

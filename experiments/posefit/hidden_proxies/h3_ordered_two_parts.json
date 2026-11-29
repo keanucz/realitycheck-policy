@@ -1,0 +1,46 @@
+{
+  "task_id": "h3_ordered_two_parts",
+  "kind": "tabletop",
+  "visibility": "hidden",
+  "wire_id": "3",
+  "instructions": [
+    "First seat the nut in the hex pocket that matches its size, then insert the bolt into the hole that matches its size.",
+    "Seat the M24 nut in its matching hex pocket first, then insert the M16 bolt into its matching bore.",
+    "Put the nut in the hex pocket that matches its size, then place the bolt into the hole that matches its size.",
+    "First place the M24 nut in its hex pocket, then seat the M16 bolt in its matching hole."
+  ],
+  "clutter": [
+    {"part": "washer_m12"},
+    {"part": "washer_m20"}
+  ],
+  "description": "H3 local proxy: ordered 2-part placement, M24 nut -> hex_m24 first, then M16x50 bolt -> bore_m16.",
+  "parts": [
+    {
+      "id": "nut",
+      "part": "nut_m24",
+      "spawn": {
+        "xy": [0.86, -0.10],
+        "jitter": [0.03, 0.04],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 30,
+        "pose": {"lying": 7, "on_edge": 3}
+      }
+    },
+    {
+      "id": "bolt",
+      "part": "bolt_m16x50",
+      "spawn": {
+        "xy": [0.68, -0.20],
+        "jitter": [0.045, 0.035],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 45,
+        "pose": {"lying": 7, "leaning": 3}
+      }
+    }
+  ],
+  "goals": [
+    {"part": "nut", "seat": "hex_m24"},
+    {"part": "bolt", "seat": "bore_m16"}
+  ],
+  "ordered": true
+}

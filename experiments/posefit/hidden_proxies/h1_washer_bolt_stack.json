@@ -1,0 +1,45 @@
+{
+  "task_id": "h1_washer_bolt_stack",
+  "kind": "tabletop",
+  "visibility": "hidden",
+  "wire_id": "1",
+  "instructions": [
+    "Place the washer flat over the M30 hole, then insert the M30 bolt through the washer so its head rests on it.",
+    "Put the washer over the largest bore first, then insert the bolt through the washer into the bore.",
+    "Seat the washer over the matching bolt hole, then drop the bolt through the washer."
+  ],
+  "clutter": [
+    {"part": "nut_m12"},
+    {"part": "nut_m16"}
+  ],
+  "description": "Hidden Pattern 1: ordered washer-then-bolt stack in bore_m30 (M33 washer flat over bore_m30, then M30x100 bolt through washer).",
+  "parts": [
+    {
+      "id": "washer",
+      "part": "washer_m33",
+      "spawn": {
+        "xy": [0.85, -0.14],
+        "jitter": [0.03, 0.03],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 180
+      }
+    },
+    {
+      "id": "bolt",
+      "part": "bolt_m30x100",
+      "spawn": {
+        "xy": [0.64, -0.22],
+        "jitter": [0.04, 0.03],
+        "yaw_deg": 0,
+        "yaw_jitter_deg": 45,
+        "pose": {"lying": 7, "leaning": 3}
+      }
+    }
+  ],
+  "goals": [
+    {"part": "washer", "seat": "bore_m30"},
+    {"part": "bolt", "seat": "bore_m30", "on": "washer"}
+  ],
+  "decoys": [],
+  "ordered": true
+}
