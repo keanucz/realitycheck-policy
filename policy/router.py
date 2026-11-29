@@ -84,6 +84,11 @@ VIEWS = ("left", "right", "wrist")
 # another task than the words, rc_v1 gets the episode (and follows the pictures). Pictures that are not read at
 # all leave the words' route in place. RC_ROUTER_PICTURE_VETO=0 turns the picture check off (words only).
 PICTURE_VETO = os.environ.get("RC_ROUTER_PICTURE_VETO", "1") == "1"
+# Specialists routed on the words alone, as in #159 (judged hidden 1: 77.92): no positive-evidence check and no
+# step-0 decline. On the judge-like stack starts the decline sent jl_stack_06 (goal reader saw only the bolt)
+# and jl_stack_12 (parser kept one of the two goals) to rc_v1, which failed both (75.0 -> 2.1, 73.0 -> 7.5).
+# A specialist that raises or answers with no usable action still hands over to rc_v1.
+WORDS_ONLY = frozenset(("lean_stack",))
 
 # family -> owners in order of preference: the first one that loaded and accepts the instruction gets the
 # episode; rc_v1 always accepts (and takes anything no listed owner could). Chosen from measured mean points
@@ -563,7 +568,8 @@ class RouterPolicy(Policy):
             if d is None:
                 continue
             try:      # a specialist only on positive evidence in the words; anything unclear is rc_v1's
-                if specialist_evidence(name, instruction) is None and (d.accepts is None or d.accepts(instruction)):
+                if ((name in WORDS_ONLY or specialist_evidence(name, instruction) is None)
+                        and (d.accepts is None or d.accepts(instruction))):
                     return fam, name
             except Exception:
                 continue
@@ -663,7 +669,7 @@ class RouterPolicy(Policy):
         if st is None:
             fam, owner = self.owner(str(obs.get("instruction", "")))
             note = ""
-            if owner != "rc_v1":
+            if owner != "rc_v1" and owner not in WORDS_ONLY:
                 try:
                     why, note = self._decline(owner, obs)
                 except Exception as exc:      # the check itself failed: unclear, so rc_v1
