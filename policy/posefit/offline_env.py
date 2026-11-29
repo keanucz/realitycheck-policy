@@ -52,6 +52,11 @@ SURVEY_WAYPOINTS: tuple[tuple[str, np.ndarray], ...] = (
     ("fwd_left", HOME_Q + np.array([0.0, 0.0, 0.0, 0.55, 0.15, 0.0])),
 )
 
+SURVEY_WAYPOINTS_2V: tuple[tuple[str, np.ndarray], ...] = (
+    ("home", HOME_Q.copy()),
+    ("fwd_center", HOME_Q + np.array([0.0, 0.0, 0.0, 0.45, -0.05, 0.0])),
+)
+
 # Rigidly mounted open-gripper finger silhouettes in the 640x360 wrist frame
 # (invariant to arm joint angles because both wrist camera and gripper mount on tool_mount).
 _RIGHT_FINGER_POLY = np.array([[108, 359], [115, 288], [192, 210], [250, 210], [250, 325], [225, 359]], dtype=np.int32)

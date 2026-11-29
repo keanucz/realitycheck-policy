@@ -619,6 +619,14 @@ class GeneralController:
         ids = [a.strip() for a in os.environ.get(env_var, default).split(",") if a.strip()]
         return tid is None or "*" in ids or str(tid) in ids
 
+    def _fast_track5_on(self) -> bool:
+        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray,2").strip()
+        if not raw or raw.lower() in ("0", "off", "none", "false"):
+            return False
+        tid = getattr(self, "task_id", None)
+        ids = [a.strip() for a in raw.split(",") if a.strip()]
+        return tid is not None and ("*" in ids or str(tid) in ids)
+
     def _drop_spot(self, xy: np.ndarray, dist: float = 0.13) -> np.ndarray:
         """Find a clear drop spot on the table, strictly clear of every fixture seat and inside the workspace."""
         seat_xys = [np.array(st.xy, dtype=float) for st in self.env.seats.values()]
@@ -668,7 +676,7 @@ class GeneralController:
         return self.arm.gripper_opening() >= GRASP_MIN_OPENING
 
     def _pick_upright_heading(self, hole_xy: np.ndarray, a_h: np.ndarray, lift_z: float,
-                              top_z: float = 0.115) -> tuple[np.ndarray, np.ndarray]:
+                              top_z: float = 0.115, *, box_margin_pen: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """Choose horizontal radial approach heading + rotation R1 that stays inside the safety box.
         Always ensures the gripper approach axis points outward (+r) from the robot base so the
         wrist stays on the near side of the bore, while keeping the bolt axis pointing straight UP."""
@@ -684,6 +692,13 @@ class GeneralController:
                     return R1
             y_new = np.cross(r, UP)
             return np.column_stack([UP, y_new, np.cross(UP, y_new)]) @ local
+
+        def _max_box_y(q: np.ndarray) -> float:
+            d = self.arm.scratch
+            d.qpos[:NUM_JOINTS] = q
+            mujoco.mj_kinematics(self.arm.m, d)
+            base_y = float(d.xpos[self.arm.base_id][1])
+            return max(float(d.xpos[bid][1]) - base_y for bid in self.arm.box_ids)
 
         best = None
         for deg in TURN_HEADINGS_DEG:
@@ -721,7 +736,12 @@ class GeneralController:
                     if float(np.linalg.norm(pt - ob)) < 0.055:
                         occ_pen += 4.0
                         break
-            cost = abs(deg) / 90.0 - 0.8 * j3_margin - w2_bonus + occ_pen + cam_pen
+            box_pen = 0.0
+            if box_margin_pen:
+                max_y = max(_max_box_y(q_above), _max_box_y(q_low))
+                if max_y > 0.390:
+                    box_pen = 80.0 * (max_y - 0.390)
+            cost = abs(deg) / 90.0 - 0.8 * j3_margin - w2_bonus + occ_pen + cam_pen + box_pen
             if best is None or cost < best[0]:
                 best = (cost, r, R1)
         if best is not None:
@@ -995,8 +1015,18 @@ class GeneralController:
         # Fingers close across tray width (tray.yaw), so held bolt lies along tray length
         tray_close = np.array([math.cos(tray.yaw), math.sin(tray.yaw), 0.0])
         lift_z = max(0.32, 0.24 + part.length)
+        fast_tr = self._task_gated("RC_TRAY_SPEED_TASKS", "bolt_to_tray") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
+        fast_t5 = fast_tr and self._fast_track5_on()
 
-        if abs(env.bolt_points(part_id)["axis"][2]) > 0.30 and abs(env.bolt_points(part_id)["axis"][2]) <= 0.92:
+        pts0 = env.bolt_points(part_id)
+        if abs(pts0["axis"][2]) > 0.30 and abs(pts0["axis"][2]) <= 0.92:
+            on_block0 = min(
+                float(np.linalg.norm(pts0["tip"][:2] - np.array(st.xy, dtype=float)))
+                for st in env.seats.values()
+            ) < 0.12
+            if fast_t5 and pts0["axis"][2] < -0.30 and on_block0:
+                yield from self._stand_bolt_in_tray(part_id, seat_id, force_direct_fast=True)
+                return
             yield from self._lay_down_bolt(part_id)
 
         for attempt in range(MAX_GRASP_RETRIES + 1):
@@ -1024,11 +1054,13 @@ class GeneralController:
             gz = max(g[2] - 0.002 * attempt + OPEN_TIP_DEPTH, CLOSED_TIP_DEPTH + 0.0045)
             # Stay >= 0.265 m during horizontal transit so open fingertips clear the 115 mm fixture block top!
             hover_z = max(gz + 0.07, pts["tip"][2] + CLOSED_TIP_DEPTH + 0.03, 0.265)
-            fast_tr = self._task_gated("RC_TRAY_SPEED_TASKS", "bolt_to_tray") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
             yield from self._go(np.r_[g[:2], hover_z], R0, 1.0, tol=0.018 if fast_tr else 0.012, timeout=110)
             yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.006, timeout=90, speed=0.80 if fast_tr else 0.45)
-            yield from arm.hold(np.r_[g[:2], gz], R0, 0.35, 2)
-            yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 6 if fast_tr else 7)
+            if fast_t5:
+                yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 6)
+            else:
+                yield from arm.hold(np.r_[g[:2], gz], R0, 0.35, 2)
+                yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 6 if fast_tr else 7)
             yield from self._go(np.r_[g[:2], lift_z], R0, 0.0, tol=0.018 if fast_tr else 0.014, timeout=100)
 
             if self._grasp_ok():
@@ -1039,9 +1071,8 @@ class GeneralController:
         # Carry over tray and place
         self.stage = f"{part_id}_tray_place"
         R1 = down_frame(arm.nearest_close(tray_close))
-        fast_tr = self._task_gated("RC_TRAY_SPEED_TASKS", "bolt_to_tray") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
         yield from arm.turn(np.r_[tray_xy, lift_z], R1, 0.0, n=7 if fast_tr else 14)
-        drop_z = tray.top_z + OPEN_TIP_DEPTH + 0.045
+        drop_z = tray.top_z + OPEN_TIP_DEPTH + (0.065 if fast_t5 else 0.045)
         if os.environ.get("RC_STANDING_M30_FIX", "1") != "0":
             pts_now = env.bolt_points(part_id)
             if abs(float(pts_now["axis"][2])) > 0.5:
@@ -1049,7 +1080,7 @@ class GeneralController:
                 bolt_low_off = min(head_face_z, float(pts_now["tip"][2])) - float(arm.pos[2])
                 drop_z = max(drop_z, tray.floor_z + 0.015 - bolt_low_off)
         yield from self._go(np.r_[tray_xy, drop_z], R1, 0.0, tol=0.014 if fast_tr else 0.010, timeout=80 if fast_tr else 100)
-        yield from arm.hold(np.r_[tray_xy, drop_z], R1, 1.0, 5 if fast_tr else 7)
+        yield from arm.hold(np.r_[tray_xy, drop_z], R1, 1.0, 3 if fast_t5 else (5 if fast_tr else 7))
         if not getattr(self, "_is_last_goal", False):
             yield from self._go(np.r_[tray_xy, lift_z], R1, 1.0, tol=0.018 if fast_tr else 0.015, timeout=80)
 
@@ -1361,11 +1392,15 @@ class GeneralController:
         self.stage = f"{part_id}_place"
         R1 = down_frame(arm.close_dir())
         if seat.kind == "tray":
+            fast_wt5 = fast_wt and self._fast_track5_on()
             yield from self._go(np.r_[target_xy, lift_z], R1, 0.0, tol=0.018 if fast_wt else 0.012, timeout=90)
             # Stay above the adjacent raised fixture block (~0.115 m) so fingers never clip the block wall
-            drop_z = max(seat.top_z + CLOSED_TIP_DEPTH + 0.045, 0.245)
-            yield from self._go(np.r_[target_xy, drop_z], R1, 0.0, tol=0.014 if fast_wt else 0.010, timeout=80)
-            yield from arm.hold(np.r_[target_xy, drop_z], R1, 1.0, 5 if fast_wt else 7)
+            if not fast_wt5:
+                drop_z = max(seat.top_z + CLOSED_TIP_DEPTH + 0.045, 0.245)
+                yield from self._go(np.r_[target_xy, drop_z], R1, 0.0, tol=0.014 if fast_wt else 0.010, timeout=80)
+                yield from arm.hold(np.r_[target_xy, drop_z], R1, 1.0, 5 if fast_wt else 7)
+            else:
+                yield from arm.hold(np.r_[target_xy, lift_z], R1, 1.0, 3)
             if not getattr(self, "_is_last_goal", False):
                 yield from self._go(np.r_[target_xy, lift_z], R1, 1.0, tol=0.015, timeout=60)
         else:
@@ -1553,7 +1588,7 @@ class GeneralController:
             yield from self._go(np.r_[here[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
 
     # ---------------------------------------------------------------- Hidden Pattern 3: stand bolt upright in tray
-    def _stand_bolt_in_tray(self, part_id: str, seat_id: str):
+    def _stand_bolt_in_tray(self, part_id: str, seat_id: str, *, force_direct_fast: bool = False):
         env, arm = self.env, self.arm
         part = env._parts[part_id].part  # noqa: SLF001
         tray = env.seats[seat_id]
@@ -1566,7 +1601,7 @@ class GeneralController:
         # controller is used directly (task_id None); otherwise the lay-down path below is unchanged.
         _tid = getattr(self, "task_id", None)
         _ds_ids = os.environ.get("RC_DIRECT_STAND_TASKS", "2,4").split(",")
-        direct_stand = _tid is None or "*" in _ds_ids or _tid in _ds_ids
+        direct_stand = force_direct_fast or _tid is None or "*" in _ds_ids or _tid in _ds_ids
         direct_fails = 0
         was_direct = False
         direct_release = 1.0
@@ -1580,7 +1615,8 @@ class GeneralController:
         R1 = down_frame(arm.close_dir())
         r = np.array([1.0, 0.0, 0.0])
         was_standing = False
-        fast_st = self._task_gated("RC_STAND_SPEED_TASKS", "2") and os.environ.get("RC_STAND_SPEED", "1") != "0"
+        fast_st = force_direct_fast or (self._task_gated("RC_STAND_SPEED_TASKS", "2") and os.environ.get("RC_STAND_SPEED", "1") != "0")
+        fast_st5 = fast_st and self._fast_track5_on()
         for attempt_i in range(MAX_GRASP_RETRIES + 1 + (2 if direct_stand else 0)):
             attempt = attempt_i - direct_fails   # failed direct grasps do not use up the lay-down path's tries
             if attempt > MAX_GRASP_RETRIES:
@@ -1631,14 +1667,14 @@ class GeneralController:
                 R0 = down_frame(c0)
                 for c in (c0, -c0):
                     R0 = down_frame(c)
-                    yield from arm.turn(hover, R0, 1.0, n=20)
-                    yield from arm.move(hover, R0, 1.0, tol=0.012, timeout=70)
+                    yield from arm.turn(hover, R0, 1.0, n=10 if fast_st5 else 20)
+                    yield from arm.move(hover, R0, 1.0, tol=0.015 if fast_st5 else 0.012, timeout=70)
                     if np.linalg.norm(arm.pos - hover) < 0.025:
                         break
                 yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.008, timeout=100)
-                yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 12)
+                yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 8 if fast_st5 else 12)
                 # Straight up before any rotation: nothing sweeps the block the bolt leans on
-                yield from self._go(np.r_[g[:2], up_z], R0, 0.0, tol=0.012, timeout=100)
+                yield from self._go(np.r_[g[:2], up_z], R0, 0.0, tol=0.015 if fast_st5 else 0.012, timeout=100)
                 if self._grasp_ok():
                     self.stage = f"{part_id}_stand_turn"
                     lift_z = up_z
@@ -1662,8 +1698,11 @@ class GeneralController:
                         _blk = _blk + [tray_xy + 0.07 * _u + 0.05 * k * _t for k in range(-3, 4)]
                     self._occupied_bores = list(_occ) + _blk
                     try:
-                        r, R1 = self._pick_upright_heading(tray_xy, -a_h, lift_z,
-                                                           top_z=tray.floor_z + max(0.04, h_site - 0.05))
+                        r, R1 = self._pick_upright_heading(
+                            tray_xy, -a_h, lift_z,
+                            top_z=tray.floor_z + max(0.04, h_site - 0.05),
+                            box_margin_pen=fast_st5,
+                        )
                     finally:
                         if _had_occ:
                             self._occupied_bores = _occ
@@ -1700,7 +1739,27 @@ class GeneralController:
                 a_h = arm.rot.T @ env.bolt_points(part_id)["axis"]
                 a_h = unit(a_h - a_h[1] * np.array([0.0, 1.0, 0.0]))
                 # Gripper is ~75 mm above tray floor when head touches tray -> check IK at that real height
-                r, R1 = self._pick_upright_heading(tray_xy, -a_h, lift_z, top_z=tray.floor_z + 0.04)
+                if fast_st5:
+                    _had_occ = hasattr(self, "_occupied_bores")
+                    _occ = getattr(self, "_occupied_bores", ())
+                    _blk = [np.array(st.xy, dtype=float) for sid, st in env.seats.items() if sid != seat_id]
+                    if _blk:
+                        _u = np.mean(_blk, axis=0) - tray_xy
+                        _u = _u / max(float(np.linalg.norm(_u)), 1e-6)
+                        _t = np.array([-_u[1], _u[0]])
+                        _blk = _blk + [tray_xy + 0.07 * _u + 0.05 * k * _t for k in range(-3, 4)]
+                    self._occupied_bores = list(_occ) + _blk
+                    try:
+                        r, R1 = self._pick_upright_heading(
+                            tray_xy, -a_h, lift_z, top_z=tray.floor_z + 0.04, box_margin_pen=True
+                        )
+                    finally:
+                        if _had_occ:
+                            self._occupied_bores = _occ
+                        else:
+                            del self._occupied_bores
+                else:
+                    r, R1 = self._pick_upright_heading(tray_xy, -a_h, lift_z, top_z=tray.floor_z + 0.04)
                 break
             self.retries += 1
             yield from arm.hold(arm.pos, R0, 1.0, 6)
@@ -1730,6 +1789,18 @@ class GeneralController:
                 yield from self._go(back, R1, 1.0, tol=0.015, timeout=40, speed=1.0)
                 if not getattr(self, "_is_last_goal", False):
                     yield from self._go(np.r_[back[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
+        elif fast_st5 and was_direct:
+            above = np.r_[tray_xy - 0.05 * r[:2], lift_z]
+            yield from arm.turn(above, R1, 0.0, n=8)
+            yield from self._go(head_target(0.135), R1, 0.0, tol=0.016, timeout=60, stall_tol=0.020)
+            yield from self._go(head_target(0.020), R1, 0.0, tol=0.010, timeout=50, speed=1.0)
+            yield from self._go(head_target(0.0015), R1, 0.0, tol=0.002, timeout=60, speed=0.50, stall_tol=0.008)
+            here = arm.pos
+            yield from arm.hold(here, R1, direct_release, 6)
+            back = here - 0.055 * R1[:, 2]
+            yield from self._go(back, R1, direct_release, tol=0.015, timeout=40, speed=0.90)
+            if not getattr(self, "_is_last_goal", False):
+                yield from self._go(np.r_[back[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
         else:
             above = np.r_[tray_xy - 0.05 * r[:2], lift_z]
             yield from arm.turn(above, R1, 0.0, n=15)

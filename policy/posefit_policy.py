@@ -152,8 +152,22 @@ class PoseFitPolicy(Policy):
         q0 = obs.get("proprio", {}).get("joint_pos", HOME_Q)
         self._env.reset_state(HOME_Q if int(obs.get("step", 0)) == 0 else q0, str(obs.get("instruction", "")))
 
-    def _plan_survey_chunk(self, q_goal: np.ndarray) -> list[tuple[np.ndarray, float]]:
+    def _fast_survey_on(self) -> bool:
+        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray,2").strip()
+        if not raw or raw.lower() in ("0", "off", "none", "false"):
+            return False
+        tid = getattr(self, "_task_id", "")
+        ids = [a.strip() for a in raw.split(",") if a.strip()]
+        return "*" in ids or (bool(tid) and tid in ids)
+
+    def _survey_waypoints(self):
+        from policy.posefit.offline_env import SURVEY_WAYPOINTS, SURVEY_WAYPOINTS_2V
+
+        return SURVEY_WAYPOINTS_2V if self._fast_survey_on() else SURVEY_WAYPOINTS
+
+    def _plan_survey_chunk(self, q_goal: np.ndarray, *, settle_steps: int | None = None) -> list[tuple[np.ndarray, float]]:
         steps: list[tuple[np.ndarray, float]] = []
+        n_settle = SURVEY_SETTLE_STEPS if settle_steps is None else int(settle_steps)
         for _ in range(MAX_CHUNK):
             cur = self._env.target.copy()
             if float(np.max(np.abs(q_goal - cur))) < 1e-4:
@@ -163,7 +177,7 @@ class PoseFitPolicy(Policy):
             steps.append((dq_c, 1.0))
         # Append settle steps if reached goal and room remains in chunk
         if float(np.max(np.abs(q_goal - self._env.target))) < 1e-4:
-            for _ in range(min(SURVEY_SETTLE_STEPS, MAX_CHUNK - len(steps))):
+            for _ in range(min(n_settle, MAX_CHUNK - len(steps))):
                 dq_c = self._env.on_action_step(np.zeros(6), 1.0, advance_sim_q=False)
                 steps.append((dq_c, 1.0))
         return steps
@@ -286,11 +300,13 @@ class PoseFitPolicy(Policy):
 
         self._env.update_from_obs(obs)
 
-        # Phase 1: 3-viewpoint wrist survey (home -> fwd_right -> fwd_left)
+        # Phase 1: wrist survey (3-viewpoint default, or 2-viewpoint fast survey on RC_FAST_SURVEY_TASKS)
         if self._phase == "survey":
-            wp_name, wp_q = SURVEY_WAYPOINTS[self._survey_wp_idx]
+            survey_wps = self._survey_waypoints()
+            settle_n = 0 if self._fast_survey_on() else SURVEY_SETTLE_STEPS
+            wp_name, wp_q = survey_wps[self._survey_wp_idx]
             if float(np.max(np.abs(wp_q - self._env.target))) > 1e-4:
-                chunk = self._plan_survey_chunk(wp_q)
+                chunk = self._plan_survey_chunk(wp_q, settle_steps=settle_n)
                 return make_action_chunk(chunk)
 
             # Capture current survey viewpoint
@@ -308,12 +324,12 @@ class PoseFitPolicy(Policy):
             )
             self._survey_wp_idx += 1
 
-            if self._survey_wp_idx < len(SURVEY_WAYPOINTS):
-                _, next_q = SURVEY_WAYPOINTS[self._survey_wp_idx]
-                chunk = self._plan_survey_chunk(next_q)
+            if self._survey_wp_idx < len(survey_wps):
+                _, next_q = survey_wps[self._survey_wp_idx]
+                chunk = self._plan_survey_chunk(next_q, settle_steps=settle_n)
                 return make_action_chunk(chunk)
 
-            # All 3 viewpoints captured -> run RGB perception + 3D fit + GeneralController
+            # All survey viewpoints captured -> run RGB perception + 3D fit + GeneralController
             self._finish_survey(obs, is_rescan=False)
 
         # Phase 1b: On-demand oblique wrist re-scan (only if survey inventory disagreed with instruction)
@@ -381,7 +397,16 @@ class PoseFitPolicy(Policy):
         # keep _turn at 0.34 m/s so upright bolt turns finish cleanly, and 0.25 m/s close to table/fixture.
         hand_z = float(self._env._hand_pose()[0][2])
         is_free_air = (hand_z > 0.21) and not stage.endswith("_insert") and not stage.endswith("_turn")
-        if is_free_air:
+        if self._fast_survey_on():
+            if is_free_air:
+                max_flange_spd = 0.85
+            elif hand_z <= 0.16:
+                max_flange_spd = 0.25
+            elif stage.endswith("_turn"):
+                max_flange_spd = 0.55
+            else:
+                max_flange_spd = 0.42
+        elif is_free_air:
             max_flange_spd = 0.46
         elif hand_z <= 0.16:
             max_flange_spd = 0.25
