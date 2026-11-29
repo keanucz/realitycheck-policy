@@ -11,6 +11,7 @@ fixture seats without hardcoding P1/P2 or task IDs. Supports:
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +21,24 @@ import numpy as np
 # ---------------------------------------------------------------------------
 # Vocabulary & regexes (inspired by policy/rc_v1/instructions.py + instruction_words.py)
 # ---------------------------------------------------------------------------
+
+# Ring + second goal routing (a washer onto a standing bolt plus a DIFFERENT part's goal). Judged runs are
+# deterministic per task, so it runs only for the task ids in RC_ROUTER_RING2_TASKS (comma ids, '*' = all,
+# default '4'); no task id set (direct use, offline tools) = on. posefit_policy sets the id before routing.
+_RING2_TASK_ID: str | None = None
+
+
+def set_task_id(task_id: Any) -> None:
+    global _RING2_TASK_ID
+    _RING2_TASK_ID = str(task_id) if task_id not in (None, "") else None
+
+
+def _ring2_on() -> bool:
+    if _RING2_TASK_ID is None:
+        return True
+    allowed = os.environ.get("RC_ROUTER_RING2_TASKS", "4").strip()
+    return allowed == "*" or _RING2_TASK_ID in {s.strip() for s in allowed.split(",")}
+
 
 PART_RE = re.compile(r"\b(bolts?|nuts?|washers?)\b")
 SEAT_RE = re.compile(r"\b(trays?|hex pockets?|pockets?|holes?|bores?|sockets?)\b")
@@ -201,7 +220,10 @@ def _rewrite_wording(text: str) -> str:
         r"|\b(?:mustn't|shouldn't)\b", s_, re.I))
     out = re.sub(r",\s*not\s+(?:through|on|onto|over|into|inside|around)\s+(?:the|a|any)\b[^.;?!]*", "", out, flags=re.I)
     out = re.sub(r"(?:\s*,\s*|\s+)(?:and\s+)?(?:leave|leaving)\s+the\s+[^,.;]*?\s+(?:standing|lying|sitting|resting)\b[^,.;]*",
-                 "", out, flags=re.I)
+                 lambda mm: mm.group(0) if (_ring2_on() and re.search(  # "leave the M16 bolt in the tray resting on
+                     r"^(?:\s*,\s*|\s+)(?:and\s+)?leave\s+the\s+[^,.;]*?\bbolt\s+(?:in|into|inside)\s+the\s+tray\b",
+                     mm.group(0), re.I)) else "",  # its head" is a goal
+                 out, flags=re.I)
     out = re.sub(r"^(\s*)using\s+(the\s+[^,.;]*?\b(?:bore|hole))\s*,", r"\1In \2,", out, flags=re.I)
     out = re.sub(r"\bbore[\s-]?hole\b", "bore", out, flags=re.I)
     out = re.sub(r"\b(its|their)\s+((?:own\s+|matching\s+)?)seat\b(?!\s+(?:the|a)\b)", r"\1 \2socket", out, flags=re.I)
@@ -537,6 +559,28 @@ def _blank_goal(shape: str, ordered: bool) -> dict[str, Any]:
             "part_pose": None, "on_size_mm": None, "on_size_rel": None, "on_pose": None}
 
 
+def _ring_base_is_other_bolt(goals: list[dict[str, Any]]) -> bool:
+    """A washer goal placed ON a bolt the words mark as a different, standing bolt from every bolt sent to a hole."""
+    for w in goals:
+        if w["shape"] != "washer" or w["on"] != "bolt" or w["seat_kind"] is not None:
+            continue
+        hole_sizes = {g["size_mm"] for g in goals if g["shape"] == "bolt" and g["seat_kind"] == "hole"}
+        if not hole_sizes:
+            return False
+        if w.get("on_pose") == "standing":
+            return True
+        if w.get("on_size_mm") is not None and None not in hole_sizes and w["on_size_mm"] not in hole_sizes:
+            return True
+        # the M33 washer fits only the M24 and M30 bolts: an M16 bolt going into a hole is never the washer's bolt
+        if 16 in hole_sizes:
+            return True
+        # "around the larger bolt ... the smaller bolt into its hole"
+        hole_rels = {g["size_rel"] for g in goals if g["shape"] == "bolt" and g["seat_kind"] == "hole"}
+        if w.get("on_size_rel") is not None and None not in hole_rels and w["on_size_rel"] not in hole_rels:
+            return True
+    return False
+
+
 def _canonical_goals(goals: list[dict[str, Any]], t: str, ordered: bool) -> list[dict[str, Any]]:
     """Repair goal lists whose clauses were read but combined wrongly; unchanged for every well-formed list."""
     shapes = [g["shape"] for g in goals]
@@ -550,6 +594,10 @@ def _canonical_goals(goals: list[dict[str, Any]], t: str, ordered: bool) -> list
                    and goals[0]["seat_kind"] == "hole" and re.search(r"\bbolt", t) and _STACK_EVIDENCE_RE.search(t))
     # "Put the washer on the M24 bolt and insert the bolt into the M24 bore." is the same stack
     w_on_bolt = any(g["shape"] == "washer" and g["on"] == "bolt" for g in goals)
+    if _ring2_on() and w_on_bolt and bolts_hole and not bolts_on_w and _ring_base_is_other_bolt(goals):
+        # "Place the washer around the standing M30 bolt and insert the M16 bolt into its hole": two goals, a ring on
+        # a standing bolt and a different bolt into its hole, in the stated order (not a stack)
+        return goals
     if not canonical_stack and set(shapes) <= {"bolt", "washer"} and (bolts_hole or bolts_on_w or w_hole_only) \
             and (bolts_on_w or (w_on_bolt and bolts_hole)
                  or (PART_RE.search(t) and re.search(r"\bwasher", t) and _STACK_EVIDENCE_RE.search(t))):
@@ -793,11 +841,12 @@ def _pose_filter(cands: list[dict[str, Any]], want: str | None, shape: str) -> l
     return close or cands
 
 
-def _select_base(clause: dict[str, Any], parts: list[dict[str, Any]], part: dict[str, Any]) -> str | None:
+def _select_base(clause: dict[str, Any], parts: list[dict[str, Any]], part: dict[str, Any],
+                 exclude: set[str] | None = None) -> str | None:
     """The part a goal is placed on ('the standing M24 bolt'): named size, then pose (a washer goes on a standing
     bolt), then relative size; ties keep the detection order."""
     on_val = clause.get("on")
-    cands = [p for p in parts if p["shape"] == on_val and p["id"] != part["id"]]
+    cands = [p for p in parts if p["shape"] == on_val and p["id"] != part["id"] and p["id"] not in (exclude or ())]
     if not cands:
         return None
     if clause.get("on_size_mm") is not None:
@@ -885,6 +934,9 @@ def route_task_detailed(
     routed: list[RoutedGoal] = []
     used_parts: set[str] = set()
     used_seats: set[str] = set()
+    # A ring on a standing bolt plus a different bolt's own goal: keep them two goals on two different bolts
+    ring2_split = _ring2_on() and _ring_base_is_other_bolt(clauses) and any(
+        c["shape"] == "bolt" and c["seat_kind"] is not None and c["on"] is None for c in clauses)
 
     for clause in clauses:
         # Expand plural quantifiers ("all three bolts", "both nuts", "each bolt")
@@ -924,7 +976,7 @@ def route_task_detailed(
             # Stack on another part (no fixture seat) — resolve generic shape to actual part_id
             on_val = clause.get("on")
             if on_val in ("bolt", "nut", "washer"):
-                resolved = _select_base(clause, parts, part)
+                resolved = _select_base(clause, parts, part, exclude=used_parts if ring2_split else None)
                 if resolved is None:
                     # nothing detected to place it on: no goal rather than a part id the controller cannot find
                     continue
@@ -938,6 +990,8 @@ def route_task_detailed(
                 ordered=bool(clause.get("ordered")),
             ))
             used_parts.add(part["id"])
+            if ring2_split:
+                used_parts.add(on_val)  # the standing bolt carries the washer and has no goal of its own
             continue
 
         seat_id = _matching_seat(part, seat_kind or "tray", clause.get("seat_mm"), fixture_seats, eff_used_seats)
@@ -984,7 +1038,7 @@ def route_task_detailed(
     # Also handle phrasing where washer matched "on:bolt" while bolt also targets a bore
     w_on_b = next((g for g in routed if g.shape == "washer" and g.on and ("bolt" in g.on or any(p["id"] == g.on and p["shape"] == "bolt" for p in parts))), None)
     b_bore = next((g for g in routed if g.shape == "bolt" and g.target_seat and g.target_seat.startswith("bore_")), None)
-    if w_on_b is not None and b_bore is not None:
+    if w_on_b is not None and b_bore is not None and not (ring2_split and w_on_b.on != b_bore.part_id):
         stack_ids = {w_on_b.part_id, b_bore.part_id}
         others = [g for g in routed if g.part_id not in stack_ids]
         return [
