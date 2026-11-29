@@ -153,7 +153,7 @@ class PoseFitPolicy(Policy):
         self._env.reset_state(HOME_Q if int(obs.get("step", 0)) == 0 else q0, str(obs.get("instruction", "")))
 
     def _fast_survey_on(self) -> bool:
-        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray").strip()
+        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray,2").strip()
         if not raw or raw.lower() in ("0", "off", "none", "false"):
             return False
         tid = getattr(self, "_task_id", "")
@@ -400,13 +400,13 @@ class PoseFitPolicy(Policy):
         if self._fast_survey_on():
             # free-air cap kept under the 0.6 m/s tool-speed protective stop (SAFETY.md:16-21)
             if is_free_air:
-                max_flange_spd = 0.55
+                max_flange_spd = 0.48
             elif hand_z <= 0.16:
                 max_flange_spd = 0.25
             elif stage.endswith("_turn"):
-                max_flange_spd = 0.50
+                max_flange_spd = 0.40
             else:
-                max_flange_spd = 0.42
+                max_flange_spd = 0.36
         elif is_free_air:
             max_flange_spd = 0.46
         elif hand_z <= 0.16:

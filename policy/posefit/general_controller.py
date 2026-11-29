@@ -620,7 +620,7 @@ class GeneralController:
         return tid is None or "*" in ids or str(tid) in ids
 
     def _fast_track5_on(self) -> bool:
-        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray").strip()
+        raw = os.environ.get("RC_FAST_SURVEY_TASKS", "bolt_to_tray,2").strip()
         if not raw or raw.lower() in ("0", "off", "none", "false"):
             return False
         tid = getattr(self, "task_id", None)
@@ -766,6 +766,19 @@ class GeneralController:
 
             if standing:
                 c0 = arm.close_dir()
+                # RC_GRASP_CLEAR_TASKS (default "4"): a neighbour part within 12 cm would sit in the jaw line; close
+                # the fingers across the line to it instead, so the grip never catches the neighbour.
+                if self._task_gated("RC_GRASP_CLEAR_TASKS", "4"):
+                    _gxy = np.array(pts["centre"][:2], dtype=float); _near = None
+                    for _pid, (_pp, _pr) in getattr(env, "_part_poses", {}).items():
+                        if _pid == part_id:
+                            continue
+                        _d = float(np.linalg.norm(np.array(_pp[:2], dtype=float) - _gxy))
+                        if 0.01 < _d < 0.12 and (_near is None or _d < _near[0]):
+                            _near = (_d, np.array(_pp[:2], dtype=float) - _gxy)
+                    if _near is not None:
+                        _n = _near[1] / max(_near[0], 1e-6)
+                        c0 = arm.nearest_close(np.array([-_n[1], _n[0], 0.0]))
                 # Grab the upper half of the shank (axis points down toward head for standing bolt)
                 g = pts["centre"] - 0.15 * part.length * a
             else:
