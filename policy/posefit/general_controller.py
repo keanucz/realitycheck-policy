@@ -859,6 +859,8 @@ class GeneralController:
                 yield from arm.turn(hover, R0, 1.0, n=14)
             yield from self._go(hover, R0, 1.0, tol=0.012, timeout=90)
             yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.0015 if on_part else 0.006, timeout=80, speed=0.55)
+            # Nominal tip offset in the hand frame from the lying-bolt estimate used for this grasp (RC_BORE_REALIGN)
+            nominal_tip_hand = R0.T @ (pts["tip"] - np.r_[g[:2], gz])
             if on_part:
                 yield from arm.hold(np.r_[g[:2], gz], R0, 1.0, 2)
             yield from arm.hold(np.r_[g[:2], gz], R0, 0.35, 2)
@@ -885,9 +887,17 @@ class GeneralController:
         self.stage = f"{part_id}_insert"
         tip_insert = max(0.034, part.length - (0.018 if on_part else 0.032))
 
+        # RC_BORE_REALIGN_TASKS (default "4"), a later goal, plain bolt-into-hole: when the held-bolt estimate is
+        # lost (tip > 25 cm from the hand) the servo used to freeze and release the bolt in mid-air; fall back to
+        # the tip offset recorded at grasp time instead.
+        tip_fallback = (not on_part) and int(getattr(self, "_goal_idx", 0) or 0) > 0 \
+            and self._task_gated("RC_BORE_REALIGN_TASKS", "4") and os.environ.get("RC_BORE_REALIGN", "1") != "0"
+
         def tip_target(dz: float, dxy: tuple[float, float] = (0.0, 0.0)):
             def _f():
                 off = env.bolt_points(part_id)["tip"] - arm.pos
+                if float(np.linalg.norm(off)) > 0.25 and tip_fallback:
+                    off = arm.rot @ nominal_tip_hand
                 if float(np.linalg.norm(off)) > 0.25:
                     return arm.pos
                 return np.r_[hole[0] + dxy[0], hole[1] + dxy[1], seat.top_z + dz] - off
