@@ -1334,7 +1334,7 @@ class OfflineEnvAdapter:
 
     def _grip_y_offset(self, pid: str | None = None) -> float:
         tid = getattr(self, "task_id", None)
-        ids = [a.strip() for a in os.environ.get("RC_GRIP_Y_TASKS", "bolt_and_nut_to_fixture,1,3,4").split(",") if a.strip()]
+        ids = [a.strip() for a in os.environ.get("RC_GRIP_Y_TASKS", "off").split(",") if a.strip()]
         if not (tid is None or "*" in ids or str(tid) in ids):
             return 0.0
         if pid is not None and pid in self._parts and os.environ.get("RC_GRIP_Y_BOLTS", "0") != "1":
