@@ -1367,7 +1367,7 @@ class GeneralController:
             gz = max(pos[2] + CLOSED_TIP_DEPTH - 0.0015 - 0.001 * attempt, CLOSED_TIP_DEPTH - 0.001)
             if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2 and float(np.linalg.norm(pos[:2] - self.base_xy)) >= WRIST_FLIP_ON_R:
                 yield from arm.turn(np.r_[pos[:2], lift_z], R0, 1.0, n=12)
-            fast_ring = self._task_gated("RC_RING_SPEED_TASKS", "3") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
+            fast_ring = self._task_gated("RC_RING_SPEED_TASKS", "off") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
             yield from self._go(np.r_[pos[:2], gz + (0.040 if fast_ring else 0.055)], R0, 1.0, tol=0.016 if fast_ring else 0.010, timeout=80)
             yield from self._go(
                 np.r_[pos[:2], gz], R0, 1.0,
@@ -1393,7 +1393,7 @@ class GeneralController:
                 return np.r_[bolt_xy[0] + dxy[0], bolt_xy[1] + dxy[1], target_z] - off
             return _f
 
-        fast_ring = self._task_gated("RC_RING_SPEED_TASKS", "3") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
+        fast_ring = self._task_gated("RC_RING_SPEED_TASKS", "off") and os.environ.get("RC_TRAY_RING_SPEED", "1") != "0"
         yield from self._go(ring_target(bolt_tip_z + 0.028), R1, 0.0, tol=0.010 if fast_ring else 0.004, timeout=90, stall_tol=0.012 if fast_ring else 0.010)
         yield from self._go(ring_target(bolt_tip_z + 0.007), R1, 0.0, tol=0.0015, timeout=70, speed=0.75 if fast_ring else 0.55)
         # Gentle thread past the shank tip; if rim catches under 2mm pose noise, spiral-nudge lightly
