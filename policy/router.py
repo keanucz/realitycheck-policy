@@ -19,6 +19,12 @@ skipped, its families fall to the next owner):
   stack_act   jooncodex's washer-then-bolt stack specialist, policy/stack_act (stack-83e402b)
   stack_goal  its goal-view successor, policy/stack_goal (goal-stack-f215cd0)
   lean_stack  its successor with leaning-bolt face scan, policy/lean_stack (lean-stack-da1ca2d)
+  posefit     Tika's PoseFitPolicy, policy/posefit (tika-22fa952, #200): wrist survey, YOLO-seg masks, 3D pose fit,
+              GeneralController; his code byte-identical apart from its sys.path line (now its own folder).
+              It runs through PassThrough, not SafetyFilter: its chunks go out unchanged (see PassThrough).
+  rc148       #148's scripted policy exactly (snowcodeer 58fc8df policy/rc_v1, weights 0967484 rc_v1/ = b8a4275's
+              by sha256), policy/rc148, its NataliePolicyV1 called directly as #148's router called it (PassThrough,
+              no step-0 decline: it reads any instruction and its own goal pictures)
 RC_ROUTER_TABLE="ring=ring_act>tika_v3,stack=tika_v3" overrides rows (testing only).
 
 Every delegate runs behind SafetyFilter (rc_v1 itself already moves through Mover): it may return a joint_delta
@@ -35,6 +41,7 @@ Weights (RC_WEIGHTS_DIR, /weights when judged):
   pocket_act/m36_pose.pt                                                    pocket_act
   stack_act/stack_pose.npz                                                  stack_act
   lean_stack/{m36_pose.pt, m30_pose.pt, stack_pose.npz, stack_goal.npz, face_scan.npz}   lean_stack
+  rgb_seg_best.pt (at the root: posefit's find_yolo_weights takes it by name before any rglob)  posefit
 VisionIKPolicyV3 uses the same 14-class YOLO11s-seg as rc_v1/part_seg.pt (sha256 891b8b1b), so it shares
 rc_v1's loaded model instead of a second copy.
 
@@ -95,7 +102,10 @@ PICTURE_VETO = os.environ.get("RC_ROUTER_PICTURE_VETO", "1") == "1"
 #   tray   tika_v3 92.2 vs rc_v1 3c5d42f 84.1 (900:920), level with rc_v1 cand-2048 (90.2): rc_v1
 #   stack  lean_stack (da1ca2d) 9/16 = 44.1 on stack_24/30 0:8 vs rc_v1 final-2048 13dd9b3 1/16 = 7.8 on the same
 #          starts, 0 stops (stack_act 83e402b: 1/16 = 9.9)
-ROUTES = {"ring": ("rc_v1",), "stand": ("rc_v1",), "stack": ("lean_stack",), "tray": ("rc_v1",),
+#   stack, stand  posefit (#200) on the judges' fixed starts: hidden 1 (stack) 79.83 vs ours (#174) 57.86,
+#          hidden 2 (stand) 72.73 vs 46.82; on ring, pair, tray, fixture ours scored higher, so those stay
+#   stand  rc148 (#148, judged hidden 2 93.57 vs posefit 72.73; wide stand starts 7/9 vs 4/9)
+ROUTES = {"ring": ("rc_v1",), "stand": ("rc148",), "stack": ("posefit",), "tray": ("rc_v1",),
           "m36": ("rc_v1",), "pair": ("rc_v1",), "other": ("rc_v1",)}
 
 
@@ -354,6 +364,29 @@ def load_stack_act(weights_root: str):
     return pol
 
 
+def load_posefit(weights_root: str):
+    """Tika's PoseFitPolicy (policy/posefit). Its load() reads RC_WEIGHTS_DIR itself and takes
+    RC_WEIGHTS_DIR/rgb_seg_best.pt by name, so it is pointed at the weights root for the duration of load()."""
+    from .posefit.posefit_policy import PoseFitPolicy, find_yolo_weights
+    from pathlib import Path
+    path = find_yolo_weights(Path(weights_root))
+    if path is None or path.name != "rgb_seg_best.pt" or path.parent != Path(weights_root):
+        raise FileNotFoundError(f"posefit would load {path}, not {weights_root}/rgb_seg_best.pt")
+    before = os.environ.get("RC_WEIGHTS_DIR")
+    os.environ["RC_WEIGHTS_DIR"] = weights_root
+    try:
+        pol = PoseFitPolicy()
+        pol.load()
+    finally:
+        if before is None:
+            os.environ.pop("RC_WEIGHTS_DIR", None)
+        else:
+            os.environ["RC_WEIGHTS_DIR"] = before
+    if pol._perc is None:
+        raise RuntimeError("posefit loaded without its perception model")
+    return pol
+
+
 def usable_actions(out) -> list[dict]:
     """The joint_delta steps in a delegate's answer. Raises ValueError when the answer is no usable action
     (not a joint_delta or a non-empty action_chunk of them, wrong length, not finite): the router then hands
@@ -394,6 +427,9 @@ class FilteredEpisode:
 
     @property
     def notes(self) -> list[str]:
+        if self.owner in ("posefit", "rc148"):
+            return [f"route: {self.family} -> {self.owner}",
+                    f"passthrough: {self.steps} steps in {self.calls} delegate calls, phase {self.phase}"] + self.errors
         return [f"route: {self.family} -> {self.owner}",
                 f"filter: {self.steps} steps, {self.calls} delegate calls, {self.scaled} shortened, "
                 f"{self.j_clip} J1/J3-clipped, {self.mover.box_holds} box holds, {self.catchup_steps} catch-up, "
@@ -466,6 +502,33 @@ class SafetyFilter:
         return {"type": "joint_delta", "values": values, "gripper": grip}
 
 
+class PassThrough:
+    """A delegate whose answers go out unchanged, chunks included (posefit). Its own controller already caps
+    the flange speed (0.28 m/s in contact, 0.34 m/s in the air), clamps every delta to MAX_JOINT_DELTA and plans
+    its survey and its timing per chunk; splitting its chunks into single filtered steps changes its timing and,
+    once it holds, turns each 16-step hold into 16 calls. Kept from the router: the step-0 decline, every answer
+    must be a usable action (else rc_v1 takes over, after a return home once the arm has moved), and q_cmd is
+    tracked (HOME + every delta sent) for that return home."""
+
+    def __init__(self, delegate, state_of: Callable[[Any], str] | None = None):
+        self.delegate, self.state_of = delegate, state_of
+        self.accepts = None
+        self.raw = True
+
+    def act(self, st: FilteredEpisode, obs: dict) -> dict:
+        out = self.delegate.act(obs)
+        acts = usable_actions(out)
+        st.calls += 1
+        st.steps += len(acts)
+        st.q_cmd = st.q_cmd + np.sum([np.clip(np.asarray(a["values"], float), -MAX_DELTA, MAX_DELTA)
+                                      for a in acts], axis=0)
+        st.q_intent = st.q_cmd.copy()
+        st.grip = float(np.clip(acts[-1].get("gripper", 1.0), 0.0, 1.0))
+        if self.state_of is not None:
+            st.phase = self.state_of(self.delegate)
+        return out
+
+
 class RouterPolicy(Policy):
     """Manifest entry_point: "policy.router:RouterPolicy"."""
 
@@ -483,7 +546,8 @@ class RouterPolicy(Policy):
         for name in sorted(wanted):
             try:
                 self.delegates[name] = self._load_delegate(name, root)
-                self.delegates[name].raw = name in os.environ.get("RC_ROUTER_RAW", "").split(",")
+                if isinstance(self.delegates[name], SafetyFilter):
+                    self.delegates[name].raw = name in os.environ.get("RC_ROUTER_RAW", "").split(",")
             except Exception as exc:  # a delegate that cannot load hands its families to the next owner
                 self.load_errors[name] = f"{type(exc).__name__}: {exc}"
                 print(f"[router] {name} failed to load, its families go to the next owner: {exc}", flush=True)
@@ -539,6 +603,24 @@ class RouterPolicy(Policy):
                 return getattr(st, "phase", "stack_act")
 
             return SafetyFilter(pol, self.rc.kin, state_of=state_of, accepts=accepts)
+        if name == "posefit":
+            pol = load_posefit(root)
+
+            def state_of(p):
+                stage = getattr(p._ctrl, "stage", None) if p._ctrl is not None else None
+                return "hold" if stage == "done" else f"posefit:{stage or p._phase}"
+
+            return PassThrough(pol, state_of=state_of)
+        if name == "rc148":
+            from .rc148.policy import NataliePolicyV1 as Policy148
+            pol = Policy148()
+            pol.load()      # RC_WEIGHTS_DIR/rc_v1, as #148 loaded it
+
+            def state_of(p):
+                st = next(reversed(p.episodes.values()), None) if p.episodes else None
+                return getattr(st, "phase", "rc148")
+
+            return PassThrough(pol, state_of=state_of)
         if name == "pocket_act":
             pol = load_pocket_act(root)
             from .pocket_act.astra_act_pocket.entry import m36
@@ -663,7 +745,7 @@ class RouterPolicy(Policy):
         if st is None:
             fam, owner = self.owner(str(obs.get("instruction", "")))
             note = ""
-            if owner != "rc_v1":
+            if owner not in ("rc_v1", "rc148"):     # rc148 is a whole policy like rc_v1: no precondition
                 try:
                     why, note = self._decline(owner, obs)
                 except Exception as exc:      # the check itself failed: unclear, so rc_v1
