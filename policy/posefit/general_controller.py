@@ -799,9 +799,13 @@ class GeneralController:
                         yield from self._go(np.r_[arm.pos[:2], _cz], _Rk, 1.0, tol=0.015, timeout=50)
                     yield from self._go(np.r_[g[:2], max(_cz, hover[2])], _Rk, 1.0, tol=0.018, timeout=80)
             R0 = down_frame(c0)
+            # RC_TURN_HIGH_TASKS (default "4"): with a tall standing bolt on the table, do the wrist turn above its tip
+            # and only then come straight down, so the open fingers never swing through the standing bolt.
+            _hz = self._tall_standing_bolt_clear_z(part_id) if self._task_gated("RC_TURN_HIGH_TASKS", "4") else 0.0
+            turn_at = np.r_[hover[:2], max(hover[2], _hz)] if _hz > hover[2] else hover
             for c in (c0, -c0):
                 R0 = down_frame(c)
-                yield from arm.turn(hover, R0, 1.0, n=20)
+                yield from arm.turn(turn_at, R0, 1.0, n=20)
                 yield from arm.move(hover, R0, 1.0, tol=0.012, timeout=70)
                 if np.linalg.norm(arm.pos - hover) < 0.025:
                     break
