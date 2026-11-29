@@ -276,7 +276,16 @@ _SPACED_MX_RE = re.compile(
     r"\b([mM])(\d{2})(?:\s+[xX]\s*|\s*[xX]\s+)(\d+)\b"
 )
 _MM_SIZE_RE = re.compile(
+    r"\b(\d{2})(?:\s*|-)(?:mm|millimetres?|millimeters?)\b",
+    re.IGNORECASE,
+)
+_MM_SIZE_LEGACY_RE = re.compile(          # before the '24-millimetre' fix (normalise(legacy=True))
     r"\b(\d{2})\s*(?:mm|millimetres?|millimeters?)\b",
+    re.IGNORECASE,
+)
+_POST_SEAT_PART_RE = re.compile(          # RC_PARSE_REWRITES: "...hole for the M16 bolt" -> "...M16 hole"
+    r"\b(?:(?:circular|round|hex|hexagonal)\s+)?(bore|hole|pocket)\s+for\s+(?:(?:an?|the)\s+)?([mM]\d{2})"
+    r"(?:x\d+)?\s+(?:hex\s+)?(?:bolts?|nuts?|screws?|fasteners?)\b",
     re.IGNORECASE,
 )
 _POST_SEAT_SIZE_RE = re.compile(
@@ -331,6 +340,12 @@ _SHARED_BOTH_SEAT_RE = re.compile(
     re.IGNORECASE,
 )
 _FRONTED_SEAT_RE = re.compile(
+    r"^((?:in|into|inside|to|around|over|onto)\s+(?:the|its|a)\s+[^,.;?!]*?"
+    r"\b(?:tray|hole|bore|hex\s+pocket|pocket|bolt)\b[^,.;?!]*),\s+"
+    r"([A-Za-z]+(?:\s+[^.;?!]+?))([.?!]?)$",
+    re.IGNORECASE,
+)
+_FRONTED_SEAT_OLD_RE = re.compile(
     r"^((?:in|into|inside|to|around|over|onto)\s+(?:the|its|a)\s+[^,.;?!]*?"
     r"\b(?:tray|hole|bore|hex\s+pocket|pocket|bolt)),\s+"
     r"([A-Za-z]+(?:\s+[^.;?!]+?))([.?!]?)$",
@@ -462,7 +477,7 @@ def _strip_polite(text: str) -> str:
     return text
 
 
-def _normalise_metric_sizes(text: str) -> str:
+def _normalise_metric_sizes(text: str, legacy: bool = False) -> str:
     def _fix_mx(m: re.Match[str]) -> str:
         size = int(m.group(2))
         if size not in VALID_KIT_SIZES:
@@ -476,10 +491,10 @@ def _normalise_metric_sizes(text: str) -> str:
         return f"M{size}"
 
     text = _SPACED_MX_RE.sub(_fix_mx, text)
-    return _MM_SIZE_RE.sub(_fix_mm, text)
+    return (_MM_SIZE_LEGACY_RE if legacy else _MM_SIZE_RE).sub(_fix_mm, text)
 
 
-def _normalise_vocab(text: str) -> str:
+def _normalise_vocab(text: str, legacy: bool = False) -> str:
     if _POCKET_HINT_RE.search(text):
         text = _HEX_FASTENER_RE.sub(
             lambda m: _match_case("nuts" if m.group(1).lower().endswith("s") else "nut", m.group(0)),
@@ -501,6 +516,8 @@ def _normalise_vocab(text: str) -> str:
                 )
         text = "".join(chunks)
 
+    if REWRITES and not legacy:
+        text = _POST_SEAT_PART_RE.sub(lambda m: f"{m.group(2)} {m.group(1)}", text)
     text = _POST_SEAT_SIZE_RE.sub(lambda m: f"{m.group(2)} {m.group(1)}", text)
     text = _apply_table(text, _SIZE_WORD_SYN_RE, SIZE_WORD_SYNONYMS)
     return text
@@ -546,7 +563,44 @@ def _rewrite_shared_both_seat(text: str) -> str:
     return f"{v_cap} {p1} {dest} and {v_low} {p2} {dest}{punct}"
 
 
-def _rewrite_fronted_seat(text: str) -> str:
+# RC_PARSE_REWRITES=0 (see instructions.py) also turns these off: "Cover the M24 hole with the washer" -> "Place
+# the washer over the M24 hole", and a fronted seat with words after it ("Into the hole that matches its size,
+# insert the larger bolt"; before, only a fronted seat that ended on its seat word was moved).
+REWRITES = __import__("os").environ.get("RC_PARSE_REWRITES", "1") == "1"
+_COVER_WITH_RE = re.compile(
+    r"\bcover\s+((?:the|its|a)\s+[^,.;?!]*?\b(?:holes?|bores?|hex\s+pockets?|pockets?))\s+with\s+"
+    r"((?:the|a|an)\s+[^,.;?!]*?\b(?:washers?|nuts?))\b",
+    re.IGNORECASE,
+)
+
+
+_FRONTED_WITHOUT_RE = re.compile(
+    r"^((?:please|kindly)\s+)?(?:without|carefully,?\s+without|taking care not to|being careful not to)\s+"
+    r"(?:\w+ing|\w+)\s+(?:over\s+|into\s+)?((?:the|a)\s+[^,.;?!]*?\b(?:bolts?|nuts?|washers?|screws?|fasteners?))\s*,\s*"
+    r"([^.;?!]+)([.?!]?)$",
+    re.IGNORECASE,
+)
+
+
+def _rewrite_fronted_without(text: str) -> str:
+    """'Without moving the standing bolt, slide the washer onto it.' -> 'Slide the washer onto the standing bolt.'
+    (a fronted side note whose part the main clause then calls "it")."""
+    m = _FRONTED_WITHOUT_RE.match(text.strip())
+    if not m:
+        return text
+    np, main, punct = m.group(2), m.group(3), m.group(4)
+    if not re.search(r"\bit\b", main, re.IGNORECASE):
+        return _cap_first(main.strip()) + punct
+    return _cap_first(re.sub(r"\bit\b", _lower_first(np), main.strip(), count=1)) + punct
+
+
+def _rewrite_cover_with(text: str) -> str:
+    return _COVER_WITH_RE.sub(lambda m: f"{_match_case('place', m.group(0))} {m.group(2)} over {m.group(1)}", text)
+
+
+def _rewrite_fronted_seat(text: str, legacy: bool = False) -> str:
+    if (legacy or not REWRITES) and _FRONTED_SEAT_OLD_RE.match(text) is None:
+        return text
     m = _FRONTED_SEAT_RE.match(text)
     if not m:
         return text
@@ -613,27 +667,75 @@ def _ensure_stand_pose_after_bolt(text: str) -> str:
 # Public API
 # ---------------------------------------------------------------------------
 
-def normalise(text: str) -> str:
+# Typos in the words the parser keys on ("wahser", "throguh", "stnading"): a word that is not itself one of these
+# and is one edit (a swap of two neighbouring letters; for words of 6+ letters also one letter dropped, added or
+# changed) from exactly one of them is read as that word. Pack wordings have no such words: unchanged.
+# RC_PARSE_TYPOS=0 turns this off.
+TYPO_FIX = __import__("os").environ.get("RC_PARSE_TYPOS", "1") == "1"
+_TYPO_VOCAB = (
+    "washer washers spacer spacers through standing upright around centre center centred centered socket opening "
+    "millimetre millimeter millimetres millimeters pocket pockets recess fixture insert vertical vertically "
+    "matching larger smaller largest smallest shorter longer leaning leave leaving without kindly please screw "
+    "screws fastener bolts stand stands inside place position matches bolt tray hole bore onto ring head nuts "
+    "hexagonal container large").split()
+_TYPO_SET = frozenset(_TYPO_VOCAB)
+_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def _one_edit(a: str, b: str) -> bool:
+    if a == b:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        if len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]:
+            return True                                   # neighbouring letters swapped
+        return len(diff) == 1 and len(a) >= 6             # one letter changed
+    if abs(len(a) - len(b)) != 1 or min(len(a), len(b)) < 6:
+        return False
+    s, l = (a, b) if len(a) < len(b) else (b, a)
+    return any(l[:i] + l[i + 1:] == s for i in range(len(l)))   # one letter dropped or added
+
+
+def _fix_typos(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        w = m.group(0)
+        low = w.lower()
+        if len(low) < 4 or low in _TYPO_SET:
+            return w
+        hits = {v for v in _TYPO_VOCAB if abs(len(v) - len(low)) <= 1 and _one_edit(low, v)}
+        if len(hits) != 1:
+            return w
+        return _match_case(hits.pop(), w)
+    return _WORD_RE.sub(repl, text)
+
+
+def normalise(text: str, legacy: bool = False) -> str:
     """Rewrite an instruction into phrasing ref/instructions.py understands.
 
     Instructions already in ref/instructions.py's vocabulary and structure
     (including every 'source': 'pack' case in out/cases.json) are returned
-    byte-for-byte unchanged.
+    byte-for-byte unchanged. legacy=True: as before the typo and '24-millimetre' fixes.
     """
     if not text or not text.strip():
         return text
 
+    if TYPO_FIX and not legacy:
+        text = _fix_typos(text)
+    if REWRITES and not legacy:
+        text = _rewrite_fronted_without(text)
     out = _strip_negations(text)
     if not out:
         return out
     out = _strip_polite(out)
-    out = _normalise_metric_sizes(out)
-    out = _normalise_vocab(out)
+    out = _normalise_metric_sizes(out, legacy)
+    out = _normalise_vocab(out, legacy)
+    if REWRITES and not legacy:
+        out = _rewrite_cover_with(out)
     out = _normalise_pose_and_stack(out)
     out = _rewrite_passive(out)
     out = _rewrite_anaphoric_subset(out)
     out = _rewrite_shared_both_seat(out)
-    out = _rewrite_fronted_seat(out)
+    out = _rewrite_fronted_seat(out, legacy)
     out = _rewrite_temporal_order(out)
     out = _join_pronoun_sentences(out)
     out = _ensure_stand_pose_after_bolt(out)

@@ -18,6 +18,8 @@ the tool axis). seat = world xyz of the tray middle (its floor height), fixture 
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from .insert_plan import _BOLTS, TURN_WAYPOINTS, UP, _endpoints, _Path, _unit
@@ -181,6 +183,18 @@ def _turn_and_stand(kin, bolt, rotation, seat, geometry) -> list[Stage]:
         kin.set_joints(q)
         here = kin.grip_point(opening)
         final = state["centre"][2] - .004
+        if SOFT_LOWER:
+            # Soft touch-down (RC_STAND_SOFT): once a short stage ends STALL_SHORT above its target the head is on the
+            # floor; do not keep commanding DESCENT_STEP below the stalled hand (that push reached 175-235 N on
+            # stand_16/24/30), and take shorter steps over the last SOFT_ZONE above the planned floor.
+            last = log[-1] if log else {}
+            if (state.get("stalled") or (str(last.get("stage", "")).startswith("lower-") and "target_z" in state
+                                         and float(here[2]) - state["target_z"] > STALL_SHORT)):
+                state["stalled"] = True        # the head met the floor short of the last target: stay there
+                return np.r_[state["centre"][:2], here[2]]
+            step = SOFT_STEP if here[2] - final < SOFT_ZONE else DESCENT_STEP
+            state["target_z"] = float(max(final, here[2] - step))
+            return np.r_[state["centre"][:2], state["target_z"]]
         return np.r_[state["centre"][:2], max(final, here[2] - DESCENT_STEP)]
 
     stages.extend(Stage(f"lower-{k + 1}", step_down, rot, 0., DESCENT_STEPS, "count") for k in range(DESCENT_STAGES))
@@ -188,6 +202,10 @@ def _turn_and_stand(kin, bolt, rotation, seat, geometry) -> list[Stage]:
     return stages
 
 
+SOFT_LOWER = os.environ.get("RC_STAND_SOFT", "1") == "1"
+STALL_SHORT = .004      # metres: a lowering stage that ended this far above its target has met the floor
+SOFT_STEP = .006        # metres per stage over the last SOFT_ZONE above the planned floor
+SOFT_ZONE = .03
 DESCENT_STEP = .012     # metres below the hand's real height per short lowering stage
 DESCENT_STEPS = 5       # control steps per short lowering stage
 DESCENT_STAGES = 22     # enough to come down from the turn height to the tray floor
