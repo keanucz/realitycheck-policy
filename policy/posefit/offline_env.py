@@ -854,6 +854,21 @@ def _yaw_grid_for(shape: str, state: str) -> tuple[int, float]:
     return 12, 2.0 * math.pi
 
 
+def is_floating_lean(x: float, y: float, fixture_pose: FixturePose) -> bool:
+    """Reject physically impossible mid-air 'leaning' bolt fits far from the fixture block.
+    Real leaning bolts rest against the fixture wall (d_fix <= 55 mm); >120 mm is a misread standing bolt."""
+    if os.environ.get("RC_NO_FLOAT_LEAN", "1") == "0":
+        return False
+    from policy.posefit import task_router as _tr
+    tid = getattr(_tr, "_RING2_TASK_ID", None)
+    allowed = os.environ.get("RC_NO_FLOAT_LEAN_TASKS", "3,4").strip()
+    if tid is not None and allowed != "*" and tid not in {s.strip() for s in allowed.split(",") if s.strip()}:
+        return False
+    loc = fixture_pose.to_local(np.array([float(x), float(y)], dtype=float))
+    d_fix = math.hypot(max(abs(float(loc[0])) - 0.125, 0.0), max(abs(float(loc[1])) - 0.115, 0.0))
+    return d_fix > 0.12
+
+
 def discover_and_fit_parts(
     frames: Sequence[SurveyFrame],
     perc_results: Sequence[Any],
@@ -945,6 +960,8 @@ def discover_and_fit_parts(
             for st_name, z0, R0 in templates:
                 ya, yp = _yaw_grid_for(spec.shape, st_name)
                 x, y, yaw, cst, _ = fit_part(obs_l, cares_l, cams_l, pieces, z0, R0, yaw_angles=ya, yaw_period=yp)
+                if st_name == "leaning" and is_floating_lean(x, y, fixture_est.pose):
+                    continue
                 if best_local is None or cst < best_local[0]:
                     best_local = (cst, pcls, st_name, np.array([x, y, z0], dtype=float), Rz(yaw) @ R0)
         return best_local

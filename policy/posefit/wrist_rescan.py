@@ -40,6 +40,7 @@ from policy.posefit.offline_env import (
     _part_family,
     _yaw_grid_for,
     canonical_resting_templates,
+    is_floating_lean,
     filled,
     fit_part,
     ray_table,
@@ -344,6 +345,8 @@ def _fit_candidates(
                 if fast and ya > 6:
                     ya = 6
             x, y, yaw, cst, _ = fit_part(obs_l, cares_l, cams_l, pieces, z0, R0, yaw_angles=ya, yaw_period=yp)
+            if st_name == "leaning" and is_floating_lean(x, y, fixture_est.pose):
+                continue
             if best_local is None or cst < best_local[0]:
                 best_local = (float(cst), pcls, st_name, np.array([x, y, z0], dtype=float), Rz(yaw) @ R0)
     return best_local

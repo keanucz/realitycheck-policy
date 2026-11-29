@@ -192,8 +192,15 @@ class SafeArm:
     def nearest_close(self, c: np.ndarray) -> np.ndarray:
         c = unit(np.array([c[0], c[1], 0.0]))
         cur = self.close_dir()
-        # If wrist_3 has wound past +-120 deg, prefer the sign that unwinds wrist_3 toward 0
         q5 = float(self.q_cmd[5])
+        if getattr(self, "_unwind_fix", False):
+            # Top-down wrist_3 has dq5 = -d_yaw (verified via mj_kinematics); only unwind past +-260 deg
+            if abs(q5) > math.radians(260.0):
+                a_pos = math.atan2(cur[0] * c[1] - cur[1] * c[0], cur[0] * c[0] + cur[1] * c[1])
+                a_neg = math.atan2(cur[0] * (-c[1]) - cur[1] * (-c[0]), cur[0] * (-c[0]) + cur[1] * (-c[1]))
+                return c if abs(q5 - a_pos) <= abs(q5 - a_neg) else -c
+            return c if float(c @ cur) >= 0.0 else -c
+        # If wrist_3 has wound past +-120 deg, prefer the sign that unwinds wrist_3 toward 0
         if abs(q5) > math.radians(120.0):
             # Signed yaw from cur to c and -c; pick whichever moves q5 toward 0
             a_pos = math.atan2(cur[0] * c[1] - cur[1] * c[0], cur[0] * c[0] + cur[1] * c[1])
@@ -567,6 +574,10 @@ class GeneralController:
             return np.zeros(NUM_JOINTS), 1.0
 
     def _script(self):
+        self.arm._unwind_fix = (
+            self._task_gated("RC_WRIST_UNWIND_TASKS", "bolt_and_nut_to_fixture,4")
+            and os.environ.get("RC_WRIST_UNWIND", "1") != "0"
+        )
         n_goals = len(self.detailed_goals)
         for idx, g in enumerate(self.detailed_goals):
             self._is_last_goal = (idx == n_goals - 1)
@@ -1100,6 +1111,45 @@ class GeneralController:
                 break
             yield from arm.hold(arm.pos, arm.rot, 1.0, 1)
 
+    def _nut_close_dir(self, part_id: str, pos: np.ndarray, rot: np.ndarray) -> np.ndarray:
+        """Choose the clearest of the 3 hex flat-pair axes (60 deg apart) away from neighboring parts and fixture."""
+        flat = unit(np.array([rot[0, 0], rot[1, 0], 0.0]))
+        default = self.arm.nearest_close(flat)
+        if os.environ.get("RC_NUT_HEX_CLEAR", "1") == "0" or not self._task_gated("RC_NUT_HEX_CLEAR_TASKS", "bolt_and_nut_to_fixture,4"):
+            return default
+        fpose = getattr(self.env, "fixture_pose", None)
+        others = []
+        for k, tp in self.env._parts.items():  # noqa: SLF001
+            if k == part_id:
+                continue
+            p_o, _ = self.env.part_pose(k)
+            if p_o[2] < -0.05 or p_o[2] > 0.08:
+                continue
+            r_o = 0.5 * float(getattr(tp.part, "outer_diameter", 0.0) or getattr(tp.part, "across_flats", 0.0) or 0.03)
+            others.append((np.asarray(p_o[:2], dtype=float), r_o))
+        span = 0.072
+
+        def box_dist(pt: np.ndarray) -> float:
+            if fpose is None:
+                return 1.0
+            loc = fpose.to_local(pt)
+            return math.hypot(max(abs(float(loc[0])) - 0.125, 0.0), max(abs(float(loc[1])) - 0.115, 0.0))
+
+        def score(c: np.ndarray) -> float:
+            tips = [pos[:2] + sgn * span * c[:2] for sgn in (1.0, -1.0)]
+            mids = [pos[:2] + sgn * 0.045 * c[:2] for sgn in (1.0, -1.0)]
+            d_fix = min(box_dist(t) for t in tips)
+            d_part = 1.0
+            for o_xy, o_r in others:
+                for pt in tips + mids:
+                    d_part = min(d_part, float(np.linalg.norm(pt - o_xy)) - o_r)
+            return min(d_fix, d_part)
+
+        if score(default) >= 0.025:
+            return default
+        cands = [self.arm.nearest_close(rot_z(k * math.pi / 3.0) @ flat) for k in (0, 1, 2)]
+        return max(cands, key=score)
+
     def _tall_standing_bolt_clear_z(self, exclude_part_id: str | None = None) -> float:
         """Return safe gripperframe z over any tall standing bolt (tip_z > 0.095 m, i.e. M30), else 0.0."""
         if os.environ.get("RC_M30_NUT_CLEAR", "1") == "0" or not self._task_gated("RC_M30_NUT_CLEAR_TASKS", "4"):
@@ -1143,8 +1193,7 @@ class GeneralController:
             if abs(rot[2, 2]) < 0.50:
                 yield from self._lay_down_nut(part_id)
                 pos, rot = env.part_pose(part_id)
-            flat = unit(np.array([rot[0, 0], rot[1, 0], 0.0]))
-            close = arm.nearest_close(flat)
+            close = self._nut_close_dir(part_id, pos, rot)
             R0 = down_frame(close)
             # At nut held openings (g~0.30-0.45), 2F-140 pads extend ~0.134 m below gripperframe (vs 0.115 m open).
             # Leave (pocket_depth + 2.5 mm) of nut below closed pads so nut lowers to pocket floor with 0 pad-block contact.
@@ -1230,8 +1279,7 @@ class GeneralController:
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{part_id}_tray_grasp"
             pos, rot = env.part_pose(part_id)
-            flat = unit(np.array([rot[0, 0], rot[1, 0], 0.0]))
-            R0 = down_frame(arm.nearest_close(flat))
+            R0 = down_frame(self._nut_close_dir(part_id, pos, rot))
             gz = max(pos[2] - 0.002 * attempt, MIN_TIP_Z) + OPEN_TIP_DEPTH
             yield from self._go(np.r_[pos[:2], gz + 0.08], R0, 1.0, tol=0.010, timeout=140)
             yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.006, timeout=120)
