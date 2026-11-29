@@ -861,7 +861,7 @@ def is_floating_lean(x: float, y: float, fixture_pose: FixturePose) -> bool:
         return False
     from policy.posefit import task_router as _tr
     tid = getattr(_tr, "_RING2_TASK_ID", None)
-    allowed = os.environ.get("RC_NO_FLOAT_LEAN_TASKS", "3,4").strip()
+    allowed = os.environ.get("RC_NO_FLOAT_LEAN_TASKS", "4").strip()
     if tid is not None and allowed != "*" and tid not in {s.strip() for s in allowed.split(",") if s.strip()}:
         return False
     loc = fixture_pose.to_local(np.array([float(x), float(y)], dtype=float))
