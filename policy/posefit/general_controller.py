@@ -1100,16 +1100,39 @@ class GeneralController:
                 break
             yield from arm.hold(arm.pos, arm.rot, 1.0, 1)
 
+    def _tall_standing_bolt_clear_z(self, exclude_part_id: str | None = None) -> float:
+        """Return safe gripperframe z over any tall standing bolt (tip_z > 0.095 m, i.e. M30), else 0.0."""
+        if os.environ.get("RC_M30_NUT_CLEAR", "1") == "0" or not self._task_gated("RC_M30_NUT_CLEAR_TASKS", "4"):
+            return 0.0
+        z = 0.0
+        for k, tp in self.env._parts.items():  # noqa: SLF001
+            if k == exclude_part_id or tp.part.shape != "bolt":
+                continue
+            bp = self.env.bolt_points(k)
+            if abs(float(bp["axis"][2])) > 0.70 and float(bp["tip"][2]) > 0.095:
+                z = max(z, float(bp["tip"][2]) + CLOSED_TIP_DEPTH + 0.042)
+        return z
+
     # ---------------------------------------------------------------- nut -> hex_pocket
     def _nut_to_pocket(self, part_id: str, seat_id: str):
         env, arm = self.env, self.arm
         part = env._parts[part_id].part  # noqa: SLF001
         seat = env.seats[seat_id]
         pocket = np.array(seat.xy, dtype=float)
-        lift_z = 0.26
+        _sb_z = self._tall_standing_bolt_clear_z(part_id)
+        lift_z = max(0.26, _sb_z)
 
         if abs(env.part_pose(part_id)[1][2, 2]) < 0.50:
             yield from self._lay_down_nut(part_id)
+        if _sb_z > 0.26 and int(getattr(self, "_goal_idx", 0)) > 0:
+            pos0, rot0 = env.part_pose(part_id)
+            if abs(rot0[2, 2]) >= 0.50:
+                self.stage = f"{part_id}_grasp"
+                tz = max(lift_z, float(arm.pos[2]))
+                Rc = arm.rot
+                if float(arm.pos[2]) < tz - 0.015:
+                    yield from self._go(np.r_[arm.pos[:2], tz], Rc, 1.0, tol=0.015, timeout=50)
+                yield from self._go(np.r_[pos0[:2], tz], Rc, 1.0, tol=0.018, timeout=80)
 
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{part_id}_grasp"
@@ -1168,6 +1191,8 @@ class GeneralController:
         # and the hand is still after the 0.8 mm final move, so no closed settle before the open ramp; lift
         # after 2 open steps instead of 5 (the ramp has already cleared the pads off the flats).
         trim = self._trim_on()
+        if _sb_z > 0.26:
+            yield from self._go(np.r_[pocket, lift_z], R1, 0.0, tol=0.018, timeout=80)
         yield from self._go(nut_target(0.030), R1, 0.0, tol=0.006 if trim else 0.0035, timeout=80, stall_tol=0.010)
         yield from self._go(nut_target(0.010), R1, 0.0, tol=0.0008, timeout=65, speed=0.40, stall_tol=0.004)
         yield from self._go(nut_target(0.0012), R1, 0.0, tol=0.0008, timeout=65, speed=0.25, stall_tol=0.005)
