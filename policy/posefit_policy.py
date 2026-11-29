@@ -134,6 +134,8 @@ class PoseFitPolicy(Policy):
 
         self._episode_id = episode_id
         self._task_id = str(obs.get("task_id", ""))
+        if self._env is not None:
+            self._env.nut_refit_tight = False  # set again per task when the controller is built
         self._phase = "survey"
         self._survey_wp_idx = 0
         self._survey_frames = []
@@ -233,6 +235,9 @@ class PoseFitPolicy(Policy):
         self._env.set_scene(instruction, fix_est, discovered)
         self._ctrl = GeneralController(self._env)
         self._ctrl.task_id = getattr(self, "_task_id", None)
+        # The tight nut re-fit (offline_env) belongs to the task-gated nut seat change only (default hidden id 4).
+        self._env.nut_refit_tight = (self._ctrl._task_gated("RC_NUT_SEAT_TASKS", "4")
+                                     and os.environ.get("RC_NUT_SEAT", "1") != "0")
         self._phase = "execute"
         return True
 

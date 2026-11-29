@@ -1405,7 +1405,7 @@ class OfflineEnvAdapter:
         # A nut is only re-fitted after its own lay-down (2-13 mm off), so look close: with the 14 cm radius a
         # decoy nut ~10 cm away was matched (pocket_24_on_edge_size s24, pocket_30_on_edge_size s23). No class
         # check: the laid-down M24 is sometimes detected as another size.
-        best_dist = 0.05 if part.shape == "nut" else 0.14
+        best_dist = 0.05 if (part.shape == "nut" and getattr(self, "nut_refit_tight", False)) else 0.14
         z_approx = _approx_part_z(part.part_id, "lying" if part.shape == "bolt" else "flat")
         for det in res.parts:
             if _part_family(det.part_class) != part.shape:
@@ -1432,7 +1432,7 @@ class OfflineEnvAdapter:
             return False
         st_name, z0, R0 = templates[0]
         ya, yp = _yaw_grid_for(part.shape, st_name)
-        if part.shape == "nut":
+        if part.shape == "nut" and getattr(self, "nut_refit_tight", False):
             # Keep the lay-down's flat yaw (the jaws held the flats; the nut slides off, it does not turn) and
             # re-fit only x, y: a free single-view hexagon yaw came out ~13 deg off, enough to seat the nut
             # crooked on the pocket rim (bolt_and_nut_to_fixture s904).
