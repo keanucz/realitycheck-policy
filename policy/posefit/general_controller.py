@@ -612,6 +612,21 @@ class GeneralController:
         """Find a clear drop spot on the table, strictly clear of every fixture seat and inside the workspace."""
         seat_xys = [np.array(st.xy, dtype=float) for st in self.env.seats.values()]
         fx = np.mean(seat_xys, axis=0)
+        # RC_DROP_AVOID_TASKS (default "4"): also keep the drop spot clear of every other part on the table
+        # (a standing bolt carrying a washer, a placed nut), so the lay-down never lands on or sweeps them.
+        # Parts within 5 cm of xy are the one being laid down. Falls back to the old spot if nothing is clear.
+        others = []
+        if self._task_gated("RC_DROP_AVOID_TASKS", "4"):
+            for _pid, (_pp, _pr) in getattr(self.env, "_part_poses", {}).items():
+                _q = np.array(_pp[:2], dtype=float)
+                if float(np.linalg.norm(_q - xy)) > 0.05:
+                    others.append(_q)
+        spot = self._drop_spot_search(xy, dist, seat_xys, fx, others) if others else None
+        if spot is not None:
+            return spot
+        return self._drop_spot_search(xy, dist, seat_xys, fx, [])
+
+    def _drop_spot_search(self, xy, dist, seat_xys, fx, others):
         best = None
         for r_try in (dist, dist + 0.05, dist + 0.10):
             for ang in np.linspace(0.0, 2.0 * math.pi, 24, endpoint=False):
@@ -622,12 +637,14 @@ class GeneralController:
                 min_seat = min(float(np.linalg.norm(c - sxy)) for sxy in seat_xys)
                 if min_seat < 0.21:
                     continue
+                if others and min(float(np.linalg.norm(c - q)) for q in others) < 0.13:
+                    continue
                 cost = abs(np.linalg.norm(c - self.base_xy) - 0.62) + 4.0 * max(0.0, 0.22 - np.linalg.norm(c - fx))
                 if best is None or cost < best[0]:
                     best = (cost, c)
             if best is not None:
                 return best[1]
-        return np.array([0.62, -0.26])
+        return None if others else np.array([0.62, -0.26])
 
     def _go(self, target_fn, Rd: np.ndarray, grip: float, tol: float = 0.006,
             timeout: int = 180, speed: float = 1.0, stall_tol: float | None = None):
