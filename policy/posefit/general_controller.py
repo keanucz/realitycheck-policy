@@ -960,7 +960,29 @@ class GeneralController:
         # Pull back horizontally first so open jaws clear the bolt head before lifting
         back = here - 0.045 * r
         yield from self._go(back, R1, 1.0, tol=0.012, timeout=50)
-        if not getattr(self, "_is_last_goal", False):
+        bolt_press_on = (
+            self._task_gated("RC_BOLT_PRESS_TASKS", "bolt_and_nut_to_fixture")
+            and os.environ.get("RC_BOLT_PRESS", "1") != "0"
+            and not on_part
+            and float(env.bolt_points(part_id)["tip"][2]) < float(seat.top_z) - 0.020
+            and int(getattr(env, "_step_count", 0)) < 820
+        )
+        if bolt_press_on:
+            # Vertical closed-fingertip head press: flattens ~1.2 deg head cocking (63.9 mm * tilt -> <0.35 mm, Q->1.0)
+            # No XY release gate (avoids nudging already-centered bolts like s910); lifts high (>=0.30m) after press.
+            R_down = down_frame(arm.nearest_close(R1[:, 1]))
+            head_top_z = float(seat.top_z) + float(part.head_height) + CLOSED_TIP_DEPTH
+            p_above = np.r_[hole, max(head_top_z + 0.028, 0.285)]
+            p_touch = np.r_[hole, head_top_z - float(os.environ.get("RC_BOLT_PRESS_DEPTH", "0.0012"))]
+            yield from arm.turn(p_above, R_down, 0.0, n=12)
+            yield from self._go(p_above, R_down, 0.0, tol=0.004, timeout=25)
+            yield from arm.move(p_touch, R_down, 0.0, tol=0.0008, timeout=22, speed=0.10, stall_tol=0.0015)
+            yield from arm.hold(arm.pos, R_down, 0.0, 2)
+            yield from self._go(p_above, R_down, 1.0, tol=0.010, timeout=22)
+            if not getattr(self, "_is_last_goal", False):
+                up = np.r_[p_above[:2], max(lift_z, float(p_above[2]) + 0.04)]
+                yield from self._go(up, R_down, 1.0, tol=0.015, timeout=45)
+        elif not getattr(self, "_is_last_goal", False):
             up = np.r_[back[:2], max(lift_z, back[2] + 0.10)]
             yield from self._go(up, R1, 1.0, tol=0.015, timeout=60)
 
