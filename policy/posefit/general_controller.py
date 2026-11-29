@@ -776,6 +776,15 @@ class GeneralController:
 
             gz = max(g[2] - 0.002 * attempt, MIN_TIP_Z) + OPEN_TIP_DEPTH
             hover = np.r_[g[:2], max(gz + 0.08, pts["tip"][2] + OPEN_TIP_DEPTH + 0.04)]
+            # RC_LAYDOWN_CLEAR_TASKS (default "4"): with a tall standing bolt (M30) on the table, travel to this
+            # bolt above the standing bolt's tip instead of diving diagonally, so the hand never sweeps it over.
+            if attempt == 0 and self._task_gated("RC_LAYDOWN_CLEAR_TASKS", "4"):
+                _cz = self._tall_standing_bolt_clear_z(part_id)
+                if _cz > float(arm.pos[2]) + 0.01 or (_cz > 0.0 and _cz > hover[2]):
+                    _Rk = arm.rot
+                    if float(arm.pos[2]) < _cz - 0.015:
+                        yield from self._go(np.r_[arm.pos[:2], _cz], _Rk, 1.0, tol=0.015, timeout=50)
+                    yield from self._go(np.r_[g[:2], max(_cz, hover[2])], _Rk, 1.0, tol=0.018, timeout=80)
             R0 = down_frame(c0)
             for c in (c0, -c0):
                 R0 = down_frame(c)
