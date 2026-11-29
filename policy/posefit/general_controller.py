@@ -900,6 +900,18 @@ class GeneralController:
             if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2:
                 yield from arm.turn(hover, R0, 1.0, n=14)
             yield from self._go(hover, R0, 1.0, tol=0.012, timeout=90)
+            # RC_BOLT_RELOOK_TASKS (default "1"): stop at the hover, let the wrist camera re-fit this bolt
+            # (posefit_policy._maybe_refit_after_laydown), then re-aim the grasp at the head from the fresh pose.
+            if attempt == 0 and self._task_gated("RC_BOLT_RELOOK_TASKS", "1") and hasattr(env, "_last_released_part"):
+                env._last_released_part = part_id
+                yield from arm.hold(hover, R0, 1.0, 14)
+                _pts = env.bolt_points(part_id)
+                if abs(float(_pts["axis"][2])) <= 0.30:
+                    _g = _pts["centre"] + grasp_along * _pts["axis"]
+                    if float(np.linalg.norm(_g[:2] - g[:2])) < 0.03:
+                        pts, g = _pts, _g
+                        gz = max(g[2] + OPEN_TIP_DEPTH, CLOSED_TIP_DEPTH + 0.0045)
+                        yield from self._go(np.r_[g[:2], hover[2]], R0, 1.0, tol=0.008, timeout=40)
             yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.0015 if on_part else 0.006, timeout=80, speed=0.55)
             # Nominal tip offset in the hand frame from the lying-bolt estimate used for this grasp (RC_BORE_REALIGN)
             nominal_tip_hand = R0.T @ (pts["tip"] - np.r_[g[:2], gz])
