@@ -134,6 +134,8 @@ class PoseFitPolicy(Policy):
 
         self._episode_id = episode_id
         self._task_id = str(obs.get("task_id", ""))
+        if self._env is not None:
+            self._env.task_id = self._task_id
         # set the router's task id at episode start, before ANY routing or inventory check of this episode
         from policy.posefit import task_router as _task_router_reset
         _task_router_reset.set_task_id(self._task_id)
@@ -240,6 +242,7 @@ class PoseFitPolicy(Policy):
         _task_router.set_task_id(getattr(self, "_task_id", None))
         self._ctrl = GeneralController(self._env)
         self._ctrl.task_id = getattr(self, "_task_id", None)
+        self._env.task_id = getattr(self, "_task_id", None)
         self._phase = "execute"
         return True
 
