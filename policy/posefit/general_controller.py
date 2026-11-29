@@ -15,6 +15,7 @@ Generalises `experiments/es/fixture_expert.py` + `controller.py` to handle:
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,14 @@ FLANGE_SPEED_CAP = 0.66         # m/s when holding a part (fast carry, zero slip
 FLANGE_SPEED_EMPTY = 0.85       # m/s when gripper is empty (fast free-space transit)
 J1_RANGE = (math.radians(-252.0), math.radians(-84.0))
 J3_RANGE = (math.radians(-152.0), math.radians(-38.0))
+# Wrist-flipped IK branch (q4 = -pi/2) for close-in top-down targets (r < 0.45 m): points d5=12 cm outward,
+# cutting |J3| by ~24.5 deg (J3 in [-139, -126] deg while keeping J3_RANGE safely untouched at -152 deg).
+WRIST_FLIP = "1" == "1"
+WRIST_FLIP_ON_R = 0.45          # m from robot base: flip into q4 < 0 on hover/carry below this radius
+WRIST_FLIP_OFF_R = 0.72         # m from robot base: unflip back to q4 > 0 above this radius
+WRIST_FLIP_MIN_SITE_Z = 0.175   # m (gripperframe z >= 17.5 cm => open tips >= 6 cm above table)
+WASHER_FINGER_SPAN = 0.052      # m from pinch to open finger outer face
+WASHER_FIXTURE_CLEAR = 0.030    # m minimum clearance to cyan fixture footprint before turning grasp yaw
 # Robot-base-frame safety box on every UR link origin (2 cm margin inside y < 0.45 m)
 BOX_LO = np.array([-0.48, -0.58, -0.18])
 BOX_HI = np.array([0.93, 0.43, np.inf])
@@ -337,13 +346,77 @@ class SafeArm:
                 return out
         return target
 
+    def _plan_wrist_flip(self, target: np.ndarray, Rd: np.ndarray, flip: bool) -> np.ndarray | None:
+        """Solve & 25-point verify a linear joint-space wrist_2 flip (`q4: +pi/2 <-> -pi/2`)."""
+        q_start = self.q_cmd
+        rel = target[:2] - self.base_pos[:2]
+        j1 = math.atan2(float(rel[1]), float(rel[0])) - math.pi
+        if j1 > -1.4:
+            j1 -= 2.0 * math.pi
+        elif j1 < -4.4:
+            j1 += 2.0 * math.pi
+        q_seed = q_start.copy()
+        q_seed[0] = float(np.clip(j1, J1_RANGE[0] + 0.05, J1_RANGE[1] - 0.05))
+        q_seed[1] = -1.1
+        q_seed[2] = -2.2 if flip else -2.08
+        q_seed[4] = -0.5 * math.pi if flip else 0.5 * math.pi
+        q_seed[3] = (-0.5 * math.pi if flip else -1.5 * math.pi) - q_seed[1] - q_seed[2]
+        q_sol = self._solve_once(target, Rd, q_seed, 160)
+        p_err, r_err = self.fk_err(q_sol, target, Rd)
+        if p_err > 0.002 or r_err > 0.02:
+            return None
+        if (flip and q_sol[4] >= -0.2) or (not flip and q_sol[4] <= 0.2):
+            return None
+        # Unwrap wrist_3 nearest to q_start[5] inside joint limits
+        cands = [
+            float(q_sol[5]) + k * 2.0 * math.pi
+            for k in (-2, -1, 0, 1, 2)
+            if self.q_lo[5] < float(q_sol[5]) + k * 2.0 * math.pi < self.q_hi[5]
+        ]
+        if not cands:
+            return None
+        q_sol[5] = min(cands, key=lambda v: abs(v - float(q_start[5])))
+        # Verify 25 dense samples along linear joint path: J1/J3, 7-body safety box, site z, arm/fixture/table collisions
+        m, d = self.m, self.scratch
+        min_z = min(float(self.pos[2]), float(target[2])) - 0.015
+        for s in np.linspace(0.04, 1.0, 25):
+            qs = (1.0 - s) * q_start + s * q_sol
+            if not self.is_q_safe(qs):
+                return None
+            d.qpos[:NUM_JOINTS] = qs
+            mujoco.mj_kinematics(m, d)
+            if float(d.site_xpos[self.site][2]) < max(0.16, min_z):
+                return None
+            if self.has_arm_collision(qs, margin=0.002):
+                return None
+        return q_sol
+
     # Generator motion primitives: yield (dq, gripper) once per control step.
     def move(self, target_fn, Rd: np.ndarray, grip: float, tol: float = 0.006,
              timeout: int = 180, speed: float = 1.0, stall_tol: float | None = None):
+        cap = FLANGE_SPEED_EMPTY if grip > 0.5 else FLANGE_SPEED_CAP
+        # Automatic verified wrist_2 branch flip for close-in top-down hover/carry targets (r < 0.45 m)
+        if WRIST_FLIP and float(Rd[2, 2]) < -0.95:
+            raw0 = np.asarray(target_fn() if callable(target_fn) else target_fn, dtype=float)
+            t0 = self._clamp_table_z(raw0, Rd, grip)
+            if float(t0[2]) >= WRIST_FLIP_MIN_SITE_Z:
+                r_xy = float(np.linalg.norm(t0[:2] - self.base_pos[:2]))
+                flipped = float(self.q_cmd[4]) < 0.0
+                want_flip = (not flipped and r_xy < WRIST_FLIP_ON_R) or (flipped and r_xy > WRIST_FLIP_OFF_R)
+                if want_flip:
+                    q_flip = self._plan_wrist_flip(t0, Rd, flip=not flipped)
+                    if q_flip is not None:
+                        for _ in range(140):
+                            if float(np.max(np.abs(q_flip - self.q_meas))) < 0.06:
+                                break
+                            diff = q_flip - self.q_cmd
+                            span = float(np.max(np.abs(diff)))
+                            dq = diff * min(1.0, 0.04 / span) if span > 1e-6 else np.zeros(NUM_JOINTS)
+                            yield self.apply_safety(dq, speed_cap=min(cap, 0.45)), grip
+                        self._key = None
         prev_pos = self.pos
         still = 0
         comp = np.zeros(3)
-        cap = FLANGE_SPEED_EMPTY if grip > 0.5 else FLANGE_SPEED_CAP
         for t in range(timeout):
             raw_t = np.asarray(target_fn() if callable(target_fn) else target_fn, dtype=float)
             target = self._clamp_table_z(raw_t, Rd, grip)
@@ -994,6 +1067,30 @@ class GeneralController:
             yield from arm.hold(here, R1, 1.0, 5)
             yield from self._go(np.r_[here[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
 
+    def _washer_close_dir(self, xy: np.ndarray) -> np.ndarray:
+        """Choose finger-closing axis for a flat washer, turning away from the cyan fixture if within 3 cm."""
+        default = self.arm.close_dir()
+        fpose = getattr(self.env, "fixture_pose", None)
+        if fpose is None:
+            return default
+
+        def box_dist(pt: np.ndarray) -> float:
+            loc = fpose.to_local(pt)
+            dx = max(abs(float(loc[0])) - 0.125, 0.0)
+            dy = max(abs(float(loc[1])) - 0.115, 0.0)
+            return math.hypot(dx, dy)
+
+        def room(close_dir: np.ndarray) -> float:
+            return min(box_dist(xy + s * WASHER_FINGER_SPAN * close_dir[:2]) for s in (1.0, -1.0))
+
+        if room(default) >= WASHER_FIXTURE_CLEAR:
+            return default
+        cands = [
+            self.arm.nearest_close(np.array([math.cos(a), math.sin(a), 0.0]))
+            for a in (0.0, 0.5 * math.pi, 0.25 * math.pi, 0.75 * math.pi)
+        ]
+        return max(cands, key=room)
+
     # ---------------------------------------------------------------- Hidden Pattern 2: washer onto standing bolt
     def _washer_on_standing_bolt(self, washer_id: str, bolt_id: str):
         env, arm = self.env, self.arm
@@ -1007,8 +1104,10 @@ class GeneralController:
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{washer_id}_grasp"
             pos, _ = env.part_pose(washer_id)
-            R0 = down_frame(arm.close_dir())
+            R0 = down_frame(self._washer_close_dir(pos[:2]))
             gz = max(pos[2] + CLOSED_TIP_DEPTH - 0.0015 - 0.001 * attempt, CLOSED_TIP_DEPTH - 0.001)
+            if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2 and float(np.linalg.norm(pos[:2] - self.base_xy)) >= WRIST_FLIP_ON_R:
+                yield from arm.turn(np.r_[pos[:2], lift_z], R0, 1.0, n=12)
             yield from self._go(np.r_[pos[:2], gz + 0.055], R0, 1.0, tol=0.010, timeout=80)
             yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.006, timeout=80, speed=0.65)
             yield from arm.hold(np.r_[pos[:2], gz], R0, 0.0, 9)
