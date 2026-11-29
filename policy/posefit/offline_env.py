@@ -1082,7 +1082,8 @@ def discover_and_fit_parts(
         # 4b. If still missing, test any duplicate-class discovered parts (e.g. 2x bolt_m24x70 when nut is missing)
         best_re = None
         for di, dp in enumerate(discovered):
-            if class_counts.get(dp.part_class, 0) < 2:
+            # class_counts allocates unique names; earlier relabels change the live inventory.
+            if sum(p.part_class == dp.part_class for p in discovered) < 2:
                 continue
             obs, cares, cams, used, mconf = cluster_fit_data[dp.name]
             fit = _fit_candidates_for(obs, cares, cams, cand_cls, states)
@@ -1353,6 +1354,14 @@ class OfflineEnvAdapter:
                 self._closed_steps = 0
                 self._latch_nearest_part()
             self._closed_steps += 1
+            if (self._closed_steps == 8 and self._held_part is not None and self._pre_grasp_pose is not None
+                    and self._held_part in self._parts and self._parts[self._held_part].part.shape == "nut"):
+                hand_pos, hand_rot = self._hand_pose()
+                ppos, prot = self._pre_grasp_pose
+                if hand_rot[2, 2] < -0.85 and abs(float(prot[2, 2])) > 0.85:
+                    p_local = hand_rot.T @ (ppos - hand_pos)
+                    p_local[1] = 0.0
+                    self._held_local = (p_local, hand_rot.T @ prot)
         else:
             if self._prev_grip_cmd < 0.5 and self._held_part is not None:
                 # Released held part: store table-projected pose as prior
