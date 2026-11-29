@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import os
+
 import cv2
 import numpy as np
 
 _CYAN_LOW = (80, 75, 40)
 _CYAN_HIGH = (114, 255, 255)
 _RASTER_SCALE = 3
-_EDGE_INSET_PX = .75
+# Mask tightening for JPEG chroma spill. The engine encodes 4:4:4 (schema._jpeg_b64 subsampling=0), and on its raw
+# JPEGs this 0.75 px biases the wrist fit: 40 eval-profile home views (engine truth), keypoints + refine worst bore
+# 0.9-2.6 mm at 0.75, 0.1-0.6 mm at 0 (natalie/stack-eval). RC_REFINE_INSET overrides it (measurement switch).
+_EDGE_INSET_PX = float(os.environ.get("RC_REFINE_INSET", ".75"))
 _RASTER_SHIFT = 4
 _CV_AXES = np.diag([1.0, -1.0, -1.0])
 _WRIST_STAGES = ((.004, 1.2, 2), (.002, .6, 1), (.001, .3, 1), (.0005, .2, 1), (.00025, .1, 1))
