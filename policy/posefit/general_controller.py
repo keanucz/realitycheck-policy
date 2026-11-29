@@ -15,6 +15,7 @@ Generalises `experiments/es/fixture_expert.py` + `controller.py` to handle:
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,14 @@ FLANGE_SPEED_CAP = 0.66         # m/s when holding a part (fast carry, zero slip
 FLANGE_SPEED_EMPTY = 0.85       # m/s when gripper is empty (fast free-space transit)
 J1_RANGE = (math.radians(-252.0), math.radians(-84.0))
 J3_RANGE = (math.radians(-152.0), math.radians(-38.0))
+# Wrist-flipped IK branch (q4 = -pi/2) for close-in top-down targets (r < 0.45 m): points d5=12 cm outward,
+# cutting |J3| by ~24.5 deg (J3 in [-139, -126] deg while keeping J3_RANGE safely untouched at -152 deg).
+WRIST_FLIP = "1" == "1"
+WRIST_FLIP_ON_R = 0.45          # m from robot base: flip into q4 < 0 on hover/carry below this radius
+WRIST_FLIP_OFF_R = 0.72         # m from robot base: unflip back to q4 > 0 above this radius
+WRIST_FLIP_MIN_SITE_Z = 0.175   # m (gripperframe z >= 17.5 cm => open tips >= 6 cm above table)
+WASHER_FINGER_SPAN = 0.052      # m from pinch to open finger outer face
+WASHER_FIXTURE_CLEAR = 0.030    # m minimum clearance to cyan fixture footprint before turning grasp yaw
 # Robot-base-frame safety box on every UR link origin (2 cm margin inside y < 0.45 m)
 BOX_LO = np.array([-0.48, -0.58, -0.18])
 BOX_HI = np.array([0.93, 0.43, np.inf])
@@ -54,6 +63,7 @@ CLOSED_TIP_DEPTH = 0.127        # gripperframe site above closed 2F-140 fingerti
 MIN_TIP_Z = 0.009               # keep closed 2F-140 fingertips clear of the table (prevents >150N stops)
 GRASP_MIN_OPENING = 0.095       # empty closed jaws read ~0.073; held parts >= 0.12
 MAX_GRASP_RETRIES = 2
+BOLT_PAD_CLEAR = float(os.environ.get("RC_BOLT_PAD_CLEAR_MM", "3.0")) * 0.001  # pad lower edge over the top face at release
 
 TURN_HEADINGS_DEG = (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 100.0, -100.0, 125.0, -125.0, 150.0, -150.0, 180.0)
 
@@ -337,13 +347,77 @@ class SafeArm:
                 return out
         return target
 
+    def _plan_wrist_flip(self, target: np.ndarray, Rd: np.ndarray, flip: bool) -> np.ndarray | None:
+        """Solve & 25-point verify a linear joint-space wrist_2 flip (`q4: +pi/2 <-> -pi/2`)."""
+        q_start = self.q_cmd
+        rel = target[:2] - self.base_pos[:2]
+        j1 = math.atan2(float(rel[1]), float(rel[0])) - math.pi
+        if j1 > -1.4:
+            j1 -= 2.0 * math.pi
+        elif j1 < -4.4:
+            j1 += 2.0 * math.pi
+        q_seed = q_start.copy()
+        q_seed[0] = float(np.clip(j1, J1_RANGE[0] + 0.05, J1_RANGE[1] - 0.05))
+        q_seed[1] = -1.1
+        q_seed[2] = -2.2 if flip else -2.08
+        q_seed[4] = -0.5 * math.pi if flip else 0.5 * math.pi
+        q_seed[3] = (-0.5 * math.pi if flip else -1.5 * math.pi) - q_seed[1] - q_seed[2]
+        q_sol = self._solve_once(target, Rd, q_seed, 160)
+        p_err, r_err = self.fk_err(q_sol, target, Rd)
+        if p_err > 0.002 or r_err > 0.02:
+            return None
+        if (flip and q_sol[4] >= -0.2) or (not flip and q_sol[4] <= 0.2):
+            return None
+        # Unwrap wrist_3 nearest to q_start[5] inside joint limits
+        cands = [
+            float(q_sol[5]) + k * 2.0 * math.pi
+            for k in (-2, -1, 0, 1, 2)
+            if self.q_lo[5] < float(q_sol[5]) + k * 2.0 * math.pi < self.q_hi[5]
+        ]
+        if not cands:
+            return None
+        q_sol[5] = min(cands, key=lambda v: abs(v - float(q_start[5])))
+        # Verify 25 dense samples along linear joint path: J1/J3, 7-body safety box, site z, arm/fixture/table collisions
+        m, d = self.m, self.scratch
+        min_z = min(float(self.pos[2]), float(target[2])) - 0.015
+        for s in np.linspace(0.04, 1.0, 25):
+            qs = (1.0 - s) * q_start + s * q_sol
+            if not self.is_q_safe(qs):
+                return None
+            d.qpos[:NUM_JOINTS] = qs
+            mujoco.mj_kinematics(m, d)
+            if float(d.site_xpos[self.site][2]) < max(0.16, min_z):
+                return None
+            if self.has_arm_collision(qs, margin=0.002):
+                return None
+        return q_sol
+
     # Generator motion primitives: yield (dq, gripper) once per control step.
     def move(self, target_fn, Rd: np.ndarray, grip: float, tol: float = 0.006,
              timeout: int = 180, speed: float = 1.0, stall_tol: float | None = None):
+        cap = FLANGE_SPEED_EMPTY if grip > 0.5 else FLANGE_SPEED_CAP
+        # Automatic verified wrist_2 branch flip for close-in top-down hover/carry targets (r < 0.45 m)
+        if WRIST_FLIP and float(Rd[2, 2]) < -0.95:
+            raw0 = np.asarray(target_fn() if callable(target_fn) else target_fn, dtype=float)
+            t0 = self._clamp_table_z(raw0, Rd, grip)
+            if float(t0[2]) >= WRIST_FLIP_MIN_SITE_Z:
+                r_xy = float(np.linalg.norm(t0[:2] - self.base_pos[:2]))
+                flipped = float(self.q_cmd[4]) < 0.0
+                want_flip = (not flipped and r_xy < WRIST_FLIP_ON_R) or (flipped and r_xy > WRIST_FLIP_OFF_R)
+                if want_flip:
+                    q_flip = self._plan_wrist_flip(t0, Rd, flip=not flipped)
+                    if q_flip is not None:
+                        for _ in range(140):
+                            if float(np.max(np.abs(q_flip - self.q_meas))) < 0.06:
+                                break
+                            diff = q_flip - self.q_cmd
+                            span = float(np.max(np.abs(diff)))
+                            dq = diff * min(1.0, 0.04 / span) if span > 1e-6 else np.zeros(NUM_JOINTS)
+                            yield self.apply_safety(dq, speed_cap=min(cap, 0.45)), grip
+                        self._key = None
         prev_pos = self.pos
         still = 0
         comp = np.zeros(3)
-        cap = FLANGE_SPEED_EMPTY if grip > 0.5 else FLANGE_SPEED_CAP
         for t in range(timeout):
             raw_t = np.asarray(target_fn() if callable(target_fn) else target_fn, dtype=float)
             target = self._clamp_table_z(raw_t, Rd, grip)
@@ -388,6 +462,78 @@ class SafeArm:
                 yield dq, grip
                 if np.abs(self._sol - self.q_cmd).max() < 0.015:
                     break
+
+    def ensure_orientation(self, target: np.ndarray, Rd: np.ndarray, grip: float,
+                           rot_tol: float = 0.08, pos_tol: float = 0.015, timeout: int = 110):
+        """Gate exit from an upright turn on actual orientation convergence.
+
+        Fast path: if current orientation error to Rd is already <= rot_tol, yields 0 steps
+        (bit-for-bit identical on episodes where arm.turn converged cleanly).
+        Recovery path: solves a clean safe IK target (trying both q_cmd and a home-like seed
+        to escape flipped/singular wrist branches) and moves synchronously in joint space high
+        above the fixture until orientation and position both converge.
+        """
+        def _rot_err() -> float:
+            tr = float(np.trace(self.rot.T @ Rd))
+            return math.acos(max(-1.0, min(1.0, 0.5 * (tr - 1.0))))
+
+        if _rot_err() <= rot_tol:
+            return True
+
+        target = np.asarray(target, dtype=float)
+        cap = FLANGE_SPEED_EMPTY if grip > 0.5 else FLANGE_SPEED_CAP
+        home_seed = np.array([-2.932028, -1.278959, -2.076159, -1.365526, 1.570474, 0.615173], dtype=float)
+
+        # Find best safe, collision-free IK solution for (target, Rd)
+        q_best = None
+        best_dist = 1e9
+        for seed in (self.q_cmd, home_seed):
+            q_cand = self.solve(target, Rd, q_init=seed, iters=250)
+            # Unwrap wrist_3 nearest to q_cmd[5] within joint limits
+            for k in (-1, 0, 1):
+                q_try = q_cand.copy()
+                q_try[5] = q_cand[5] + k * 2.0 * math.pi
+                if abs(q_try[5]) > 6.05:
+                    continue
+                p_e, r_e = self.fk_err(q_try, target, Rd)
+                if p_e <= 0.008 and r_e <= 0.06 and self.is_q_safe(q_try) and not self.has_arm_collision(q_try):
+                    d_q = float(np.linalg.norm(q_try - self.q_cmd))
+                    if d_q < best_dist:
+                        best_dist = d_q
+                        q_best = q_try
+
+        # Check whether the straight joint-space path q_cmd -> q_best stays safe & high
+        joint_path_ok = False
+        if q_best is not None:
+            q0 = self.q_cmd.copy()
+            joint_path_ok = True
+            for i in range(1, 21):
+                qs = q0 + (i / 20.0) * (q_best - q0)
+                if not self.is_q_safe(qs) or self.has_arm_collision(qs):
+                    joint_path_ok = False
+                    break
+                self.scratch.qpos[:NUM_JOINTS] = qs
+                mujoco.mj_kinematics(self.m, self.scratch)
+                if float(self.scratch.site_xpos[self.site][2]) < 0.22:
+                    joint_path_ok = False
+                    break
+
+        if joint_path_ok and q_best is not None:
+            for _ in range(timeout):
+                diff = q_best - self.q_cmd
+                max_d = float(np.max(np.abs(diff)))
+                if max_d < 0.025 and _rot_err() <= rot_tol and float(np.linalg.norm(self.pos - target)) <= pos_tol:
+                    return True
+                step_dq = diff if max_d <= 0.045 else diff * (0.045 / max_d)
+                yield self.apply_safety(step_dq, speed_cap=cap), grip
+            return _rot_err() <= rot_tol
+
+        # Fallback: direct Cartesian servo until orientation converges
+        for _ in range(timeout):
+            yield self.step_to(target, Rd, speed_cap=cap), grip
+            if _rot_err() <= rot_tol and float(np.linalg.norm(self.pos - target)) <= pos_tol:
+                return True
+        return _rot_err() <= rot_tol
 
 
 # ---------------------------------------------------------------------------
@@ -671,7 +817,9 @@ class GeneralController:
             if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2:
                 yield from arm.turn(hover, R0, 1.0, n=14)
             yield from self._go(hover, R0, 1.0, tol=0.012, timeout=90)
-            yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.006, timeout=80, speed=0.55)
+            yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.0015 if on_part else 0.006, timeout=80, speed=0.55)
+            if on_part:
+                yield from arm.hold(np.r_[g[:2], gz], R0, 1.0, 2)
             yield from arm.hold(np.r_[g[:2], gz], R0, 0.35, 2)
             yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 7)
             yield from self._go(np.r_[g[:2], lift_z], R0, 0.0, tol=0.012, timeout=90)
@@ -689,10 +837,19 @@ class GeneralController:
         above = np.r_[hole - 0.09 * r[:2], lift_z + 0.02]
         yield from arm.turn(above, R1, 0.0, n=18)
         yield from self._go(above, R1, 0.0, tol=0.015, timeout=60)
+        if os.environ.get("RC_BOLT_TURN_GATE", "1") != "0":
+            yield from arm.ensure_orientation(above, R1, 0.0, rot_tol=0.08, pos_tol=0.015, timeout=110)
 
-        # Servo bolt tip over bore mouth, then insert cleanly (M16: 34mm, M24: 38mm, M30: 68mm)
+        # Servo bolt tip over bore mouth, then insert cleanly (guide deeper when threading through a washer)
         self.stage = f"{part_id}_insert"
-        tip_insert = max(0.034, part.length - 0.032)
+        tip_insert = max(0.034, part.length - (0.018 if on_part else 0.032))
+        if not on_part and os.environ.get("RC_BOLT_LOW_RELEASE", "1") != "0":
+            # The bolt is let go with its bearing face 16 mm (M16) to 32 mm (M24 / M30) over the top face and
+            # falls onto the chamfer; the longer drops seat it tilted 0.3-1.8 deg (bore_24 Q 0.51). Let go lower:
+            # the 2F-140 pad box is 27 mm tall (assets/robotiq_2f140 pad_box1 half-size 13.5 mm) and centred
+            # 0.45 head heights above the bearing face, so keep its lower edge BOLT_PAD_CLEAR over the top face.
+            bearing_above = 0.0135 + BOLT_PAD_CLEAR - 0.45 * float(part.head_height)
+            tip_insert = max(tip_insert, float(part.length) - bearing_above)
 
         def tip_target(dz: float, dxy: tuple[float, float] = (0.0, 0.0)):
             def _f():
@@ -783,6 +940,12 @@ class GeneralController:
         R1 = down_frame(arm.nearest_close(tray_close))
         yield from arm.turn(np.r_[tray_xy, lift_z], R1, 0.0, n=14)
         drop_z = tray.top_z + OPEN_TIP_DEPTH + 0.045
+        if os.environ.get("RC_STANDING_M30_FIX", "1") != "0":
+            pts_now = env.bolt_points(part_id)
+            if abs(float(pts_now["axis"][2])) > 0.5:
+                head_face_z = float((pts_now["under_head"] + part.head_height * pts_now["axis"])[2])
+                bolt_low_off = min(head_face_z, float(pts_now["tip"][2])) - float(arm.pos[2])
+                drop_z = max(drop_z, tray.floor_z + 0.015 - bolt_low_off)
         yield from self._go(np.r_[tray_xy, drop_z], R1, 0.0, tol=0.010, timeout=100)
         yield from arm.hold(np.r_[tray_xy, drop_z], R1, 1.0, 7)
         if not getattr(self, "_is_last_goal", False):
@@ -858,12 +1021,18 @@ class GeneralController:
             flat = unit(np.array([rot[0, 0], rot[1, 0], 0.0]))
             close = arm.nearest_close(flat)
             R0 = down_frame(close)
-            # Grip upper portion (+28% thickness) so nut enters hex pocket cleanly before fingertips hit fixture
-            gz = max(pos[2] + 0.28 * part.thickness - 0.0025 * attempt, MIN_TIP_Z) + OPEN_TIP_DEPTH
+            # At nut held openings (g~0.30-0.45), 2F-140 pads extend ~0.134 m below gripperframe (vs 0.115 m open).
+            # Leave (pocket_depth + 2.5 mm) of nut below closed pads so nut lowers to pocket floor with 0 pad-block contact.
+            pocket_depth = max(0.011, float(seat.top_z - seat.floor_z))
+            protrude = min(pocket_depth + 0.0025, part.thickness - 0.0065)
+            # 2F-140 tip_depth is ~134 mm at M24/M30 nut widths (36-46 mm) and ~130.5 mm at M36 (55 mm)
+            nut_tip_depth = 0.134 - 0.35 * max(0.0, float(part.across_flats) - 0.046)
+            gz = max(protrude - 0.0025 * attempt, 0.006) + nut_tip_depth
             if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2 or float(arm.rot[2, 2]) > -0.8:
                 yield from arm.turn(np.r_[pos[:2], lift_z], R0, 1.0, n=14)
-            yield from self._go(np.r_[pos[:2], gz + 0.055], R0, 1.0, tol=0.010, timeout=70)
-            yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.006, timeout=70, speed=0.65)
+            yield from self._go(np.r_[pos[:2], gz + 0.055], R0, 1.0, tol=0.008, timeout=70)
+            yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.002, timeout=70, speed=0.50)
+            yield from arm.hold(np.r_[pos[:2], gz], R0, 1.0, 2)
             yield from arm.hold(np.r_[pos[:2], gz], R0, 0.0, 10)
             yield from self._go(np.r_[pos[:2], lift_z], R0, 0.0, tol=0.012, timeout=70)
 
@@ -888,11 +1057,15 @@ class GeneralController:
                 return np.r_[pocket[0] + dxy[0], pocket[1] + dxy[1], nut_z + dz] - off
             return _f
 
-        yield from self._go(nut_target(0.030), R1, 0.0, tol=0.004, timeout=80, stall_tol=0.010)
-        yield from self._go(nut_target(0.010), R1, 0.0, tol=0.0009, timeout=65, speed=0.45, stall_tol=0.004)
-        yield from self._go(nut_target(0.0015), R1, 0.0, tol=0.0012, timeout=65, speed=0.30, stall_tol=0.014)
-        here = arm.pos
-        yield from arm.hold(here, R1, 1.0, 8)
+        yield from self._go(nut_target(0.030), R1, 0.0, tol=0.0035, timeout=80, stall_tol=0.010)
+        yield from self._go(nut_target(0.010), R1, 0.0, tol=0.0008, timeout=65, speed=0.40, stall_tol=0.004)
+        yield from self._go(nut_target(0.0012), R1, 0.0, tol=0.0008, timeout=65, speed=0.25, stall_tol=0.005)
+        here = arm.pos.copy()
+        yield from arm.hold(here, R1, 0.0, 2)
+        g_open1 = 0.50 if float(part.across_flats) > 0.050 else 0.44
+        yield from arm.hold(here, R1, g_open1, 2)
+        yield from arm.hold(here, R1, g_open1 + 0.18, 2)
+        yield from arm.hold(here, R1, 1.0, 5)
         yield from self._go(np.r_[here[:2], here[2] + 0.045], R1, 1.0, tol=0.012, timeout=35)
         # If nut caught slightly crooked on the chamfered hex pocket rim, gently press straight down to seat flush
         if env.part_pose(part_id)[0][2] > nut_z + 0.003:
@@ -957,7 +1130,9 @@ class GeneralController:
             # keep gripperframe >= 0.126 m so fingertips never press into the table (>150 N).
             gz = max(pos[2] + CLOSED_TIP_DEPTH - 0.0015 - 0.001 * attempt, CLOSED_TIP_DEPTH - 0.001)
             yield from self._go(np.r_[pos[:2], gz + 0.055], R0, 1.0, tol=0.010, timeout=80)
-            yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.006, timeout=80, speed=0.60)
+            yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.0015 if seat.kind != "tray" else 0.006, timeout=80, speed=0.60)
+            if seat.kind != "tray":
+                yield from arm.hold(np.r_[pos[:2], gz], R0, 1.0, 2)
             yield from arm.hold(np.r_[pos[:2], gz], R0, 0.0, 9)
             yield from self._go(np.r_[pos[:2], lift_z], R0, 0.0, tol=0.012, timeout=80)
             if self._grasp_ok():
@@ -994,6 +1169,30 @@ class GeneralController:
             yield from arm.hold(here, R1, 1.0, 5)
             yield from self._go(np.r_[here[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
 
+    def _washer_close_dir(self, xy: np.ndarray) -> np.ndarray:
+        """Choose finger-closing axis for a flat washer, turning away from the cyan fixture if within 3 cm."""
+        default = self.arm.close_dir()
+        fpose = getattr(self.env, "fixture_pose", None)
+        if fpose is None:
+            return default
+
+        def box_dist(pt: np.ndarray) -> float:
+            loc = fpose.to_local(pt)
+            dx = max(abs(float(loc[0])) - 0.125, 0.0)
+            dy = max(abs(float(loc[1])) - 0.115, 0.0)
+            return math.hypot(dx, dy)
+
+        def room(close_dir: np.ndarray) -> float:
+            return min(box_dist(xy + s * WASHER_FINGER_SPAN * close_dir[:2]) for s in (1.0, -1.0))
+
+        if room(default) >= WASHER_FIXTURE_CLEAR:
+            return default
+        cands = [
+            self.arm.nearest_close(np.array([math.cos(a), math.sin(a), 0.0]))
+            for a in (0.0, 0.5 * math.pi, 0.25 * math.pi, 0.75 * math.pi)
+        ]
+        return max(cands, key=room)
+
     # ---------------------------------------------------------------- Hidden Pattern 2: washer onto standing bolt
     def _washer_on_standing_bolt(self, washer_id: str, bolt_id: str):
         env, arm = self.env, self.arm
@@ -1004,13 +1203,22 @@ class GeneralController:
         head_top_z = float(bolt_pts["under_head"][2])
         lift_z = max(0.26, bolt_tip_z + OPEN_TIP_DEPTH + 0.038)
 
+        ring_q_fix = os.environ.get("RC_RING_Q_FIX", "1") != "0"
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{washer_id}_grasp"
             pos, _ = env.part_pose(washer_id)
-            R0 = down_frame(arm.close_dir())
+            R0 = down_frame(self._washer_close_dir(pos[:2]))
             gz = max(pos[2] + CLOSED_TIP_DEPTH - 0.0015 - 0.001 * attempt, CLOSED_TIP_DEPTH - 0.001)
+            if float(R0[:, 1] @ arm.rot[:, 1]) < 0.2 and float(np.linalg.norm(pos[:2] - self.base_xy)) >= WRIST_FLIP_ON_R:
+                yield from arm.turn(np.r_[pos[:2], lift_z], R0, 1.0, n=12)
             yield from self._go(np.r_[pos[:2], gz + 0.055], R0, 1.0, tol=0.010, timeout=80)
-            yield from self._go(np.r_[pos[:2], gz], R0, 1.0, tol=0.006, timeout=80, speed=0.65)
+            yield from self._go(
+                np.r_[pos[:2], gz], R0, 1.0,
+                tol=0.0015 if ring_q_fix else 0.006,
+                timeout=80, speed=0.65,
+            )
+            if ring_q_fix:
+                yield from arm.hold(np.r_[pos[:2], gz], R0, 1.0, 2)
             yield from arm.hold(np.r_[pos[:2], gz], R0, 0.0, 9)
             yield from self._go(np.r_[pos[:2], lift_z], R0, 0.0, tol=0.012, timeout=80)
             if self._grasp_ok():
@@ -1046,8 +1254,18 @@ class GeneralController:
                     break
         # Once cleanly threaded around the shank tip, release gently (ramped unclamp) so gravity
         # drops the washer straight onto the bolt head with zero lateral rub/drift on the standing bolt.
-        drop_z = max(head_top_z + 0.5 * washer.thickness + 0.004, bolt_tip_z - 0.025)
-        yield from self._go(ring_target(drop_z, chosen_dxy), R1, 0.0, tol=0.002, timeout=65, speed=0.40, stall_tol=0.008)
+        bolt_part = env._parts[bolt_id].part  # noqa: SLF001
+        if ring_q_fix:
+            # M30 (2mm radial gap): already cleanly threaded at bolt_tip_z - 0.018 (skip extra 7mm
+            # descent to avoid shank rub & save steps). M16/M24 (5-9mm gap): lower to +5mm above
+            # head + 2-step zero-velocity settle to prevent drop bounce/drift.
+            if bolt_part.diameter < 0.028:
+                drop_z = head_top_z + 0.5 * washer.thickness + 0.005
+                yield from self._go(ring_target(drop_z, chosen_dxy), R1, 0.0, tol=0.0012, timeout=65, speed=0.40, stall_tol=0.008)
+                yield from arm.hold(ring_target(drop_z, chosen_dxy)(), R1, 0.0, 2)
+        else:
+            drop_z = max(head_top_z + 0.5 * washer.thickness + 0.004, bolt_tip_z - 0.025)
+            yield from self._go(ring_target(drop_z, chosen_dxy), R1, 0.0, tol=0.002, timeout=65, speed=0.40, stall_tol=0.008)
         here = arm.pos
         yield from arm.hold(here, R1, 0.55, 3)
         yield from arm.hold(here, R1, 1.0, 5)
@@ -1069,6 +1287,7 @@ class GeneralController:
         grasp_along = part.under_head_x - 0.55 * part.length
         R1 = down_frame(arm.close_dir())
         r = np.array([1.0, 0.0, 0.0])
+        was_standing = False
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{part_id}_stand_grasp"
             pts = env.bolt_points(part_id)
@@ -1077,12 +1296,15 @@ class GeneralController:
                 R0 = down_frame(arm.close_dir())
                 g = pts["centre"] - 0.15 * part.length * a
                 gz = max(g[2] - 0.002 * attempt, MIN_TIP_Z) + OPEN_TIP_DEPTH
+                if os.environ.get("RC_STANDING_M30_FIX", "1") != "0":
+                    lift_z = max(lift_z, min(0.365, 0.115 + gz + 0.035))
                 yield from self._go(np.r_[g[:2], lift_z], R0, 1.0, tol=0.010, timeout=100)
                 yield from self._go(np.r_[g[:2], gz], R0, 1.0, tol=0.006, timeout=90)
                 yield from arm.hold(np.r_[g[:2], gz], R0, 0.0, 10)
                 yield from self._go(np.r_[g[:2], lift_z], R0, 0.0, tol=0.012, timeout=100)
                 if self._grasp_ok():
                     R1 = R0
+                    was_standing = True
                     break
                 self.retries += 1
                 yield from arm.hold(arm.pos, R0, 1.0, 6)
@@ -1131,10 +1353,14 @@ class GeneralController:
         yield from self._go(head_target(0.0015), R1, 0.0, tol=0.002, timeout=90, speed=0.45, stall_tol=0.005)
         here = arm.pos
         yield from arm.hold(here, R1, 1.0, 10)
-        back = here - 0.055 * r
-        yield from self._go(back, R1, 1.0, tol=0.012, timeout=50, speed=0.55)
-        if not getattr(self, "_is_last_goal", False):
-            yield from self._go(np.r_[back[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
+        if was_standing and os.environ.get("RC_STANDING_M30_FIX", "1") != "0":
+            # Vertical top-down grasp: lift straight up off the standing shank instead of pulling sideways!
+            yield from self._go(np.r_[here[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
+        else:
+            back = here - 0.055 * r
+            yield from self._go(back, R1, 1.0, tol=0.012, timeout=50, speed=0.55)
+            if not getattr(self, "_is_last_goal", False):
+                yield from self._go(np.r_[back[:2], lift_z], R1, 1.0, tol=0.015, timeout=60)
 
 
 # ---------------------------------------------------------------------------

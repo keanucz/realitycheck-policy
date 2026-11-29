@@ -93,6 +93,10 @@ class PoseFitPolicy(Policy):
         self._survey_wp_idx: int = 0
         self._survey_frames: list[Any] = []
         self._survey_perc: list[Any] = []
+        self._survey_fix_est: Any = None
+        self._survey_discovered: list[Any] = []
+        self._rescan_wp_idx: int = 0
+        self._rescan_done: bool = False
         self._refit_done_for: str | None = None
 
     def load(self) -> None:
@@ -133,6 +137,10 @@ class PoseFitPolicy(Policy):
         self._survey_wp_idx = 0
         self._survey_frames = []
         self._survey_perc = []
+        self._survey_fix_est = None
+        self._survey_discovered = []
+        self._rescan_wp_idx = 0
+        self._rescan_done = False
         self._ctrl = None
         self._refit_done_for = None
         q0 = obs.get("proprio", {}).get("joint_pos", HOME_Q)
@@ -154,24 +162,77 @@ class PoseFitPolicy(Policy):
                 steps.append((dq_c, 1.0))
         return steps
 
-    def _finish_survey(self, obs: dict[str, Any]) -> None:
+    def _finish_survey(self, obs: dict[str, Any], *, is_rescan: bool = False) -> bool:
         from policy.posefit.general_controller import GeneralController
         from policy.posefit.offline_env import discover_and_fit_parts, estimate_fixture_pose
+        from policy.posefit.wrist_rescan import (
+            MAX_RESCAN_STEP,
+            RESCAN_WAYPOINTS,
+            incremental_rescan_discover,
+            inventory_mismatches,
+            is_rescan_enabled,
+            refine_discovered_parts,
+        )
 
+        rescan_on = is_rescan_enabled()
         instruction = str(obs.get("instruction", ""))
         if self._perc is not None:
-            self._survey_perc = [self._perc.predict(fr.rgb) for fr in self._survey_frames]
-            fix_est = estimate_fixture_pose(self._survey_frames, perc_results=self._survey_perc)
-            discovered = discover_and_fit_parts(
-                self._survey_frames, self._survey_perc, fix_est, instruction=instruction
-            )
+            if not is_rescan:
+                self._survey_perc = [self._perc.predict(fr.rgb) for fr in self._survey_frames]
+                fix_est = estimate_fixture_pose(self._survey_frames, perc_results=self._survey_perc)
+                self._survey_fix_est = fix_est
+                discovered = discover_and_fit_parts(
+                    self._survey_frames, self._survey_perc, fix_est, instruction=instruction
+                )
+                if rescan_on:
+                    discovered = refine_discovered_parts(
+                        self._survey_frames,
+                        self._survey_perc,
+                        fix_est,
+                        discovered,
+                        instruction=instruction,
+                        allow_clutter_recovery=False,
+                        budget_sec=0.8,
+                    )
+                self._survey_discovered = discovered
+            else:
+                fix_est = self._survey_fix_est
+                if fix_est is None:
+                    fix_est = estimate_fixture_pose(self._survey_frames, perc_results=self._survey_perc)
+                    self._survey_fix_est = fix_est
+                discovered = incremental_rescan_discover(
+                    self._survey_frames,
+                    self._survey_perc,
+                    fix_est,
+                    self._survey_discovered,
+                    instruction=instruction,
+                    budget_sec=1.8,
+                )
+                self._survey_discovered = discovered
         else:
             fix_est = estimate_fixture_pose(self._survey_frames, perc_results=None)
+            self._survey_fix_est = fix_est
             discovered = []
+            self._survey_discovered = discovered
 
+        step = int(obs.get("step", 0))
+        if (
+            rescan_on
+            and self._perc is not None
+            and not self._rescan_done
+            and self._rescan_wp_idx < len(RESCAN_WAYPOINTS)
+            and step < MAX_RESCAN_STEP
+        ):
+            mismatches = inventory_mismatches(instruction, discovered, fix_est.seats)
+            if mismatches:
+                self._phase = "rescan"
+                return False
+
+        self._rescan_done = True
         self._env.set_scene(instruction, fix_est, discovered)
         self._ctrl = GeneralController(self._env)
         self._phase = "execute"
+        return True
 
     def _maybe_refit_after_laydown(self, obs: dict[str, Any]) -> None:
         if self._perc is None or self._ctrl is None:
@@ -235,7 +296,55 @@ class PoseFitPolicy(Policy):
                 return make_action_chunk(chunk)
 
             # All 3 viewpoints captured -> run RGB perception + 3D fit + GeneralController
-            self._finish_survey(obs)
+            self._finish_survey(obs, is_rescan=False)
+
+        # Phase 1b: On-demand oblique wrist re-scan (only if survey inventory disagreed with instruction)
+        if self._phase == "rescan":
+            from policy.posefit.wrist_rescan import RESCAN_WAYPOINTS
+
+            if self._rescan_wp_idx >= len(RESCAN_WAYPOINTS):
+                self._rescan_done = True
+                self._finish_survey(obs, is_rescan=True)
+            else:
+                wp_name, wp_q = RESCAN_WAYPOINTS[self._rescan_wp_idx]
+                if float(np.max(np.abs(wp_q - self._env.target))) > 1e-4:
+                    chunk = self._plan_survey_chunk(wp_q)
+                    if chunk:
+                        return make_action_chunk(chunk)
+                    # Safety guard if survey step stalled
+                    self._rescan_wp_idx += 1
+                    if self._rescan_wp_idx >= len(RESCAN_WAYPOINTS):
+                        self._rescan_done = True
+                        self._finish_survey(obs, is_rescan=True)
+                    else:
+                        _, next_q = RESCAN_WAYPOINTS[self._rescan_wp_idx]
+                        return make_action_chunk(self._plan_survey_chunk(next_q))
+
+                if self._phase == "rescan":
+                    rgb = decode_jpeg_rgb(obs["images"]["wrist"])
+                    q_meas = np.asarray(obs["proprio"]["joint_pos"], dtype=float)
+                    self._survey_frames.append(
+                        SurveyFrame(
+                            name=wp_name,
+                            step=step,
+                            q=q_meas,
+                            rgb=rgb,
+                            cam=self._env.wrist_cam(),
+                            gripper_mask=self._env.gripper_mask(),
+                        )
+                    )
+                    if self._perc is not None:
+                        self._survey_perc.append(self._perc.predict(rgb))
+                    self._rescan_wp_idx += 1
+
+                    done_scan = self._finish_survey(obs, is_rescan=True)
+                    if not done_scan and self._rescan_wp_idx < len(RESCAN_WAYPOINTS):
+                        _, next_q = RESCAN_WAYPOINTS[self._rescan_wp_idx]
+                        chunk = self._plan_survey_chunk(next_q)
+                        if chunk:
+                            return make_action_chunk(chunk)
+                        self._rescan_done = True
+                        self._finish_survey(obs, is_rescan=True)
 
         # Phase 2: Closed-loop execution via GeneralController
         if self._ctrl is None:
