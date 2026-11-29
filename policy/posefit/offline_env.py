@@ -1082,7 +1082,8 @@ def discover_and_fit_parts(
         # 4b. If still missing, test any duplicate-class discovered parts (e.g. 2x bolt_m24x70 when nut is missing)
         best_re = None
         for di, dp in enumerate(discovered):
-            if class_counts.get(dp.part_class, 0) < 2:
+            # class_counts allocates unique names; earlier relabels change the live inventory.
+            if sum(p.part_class == dp.part_class for p in discovered) < 2:
                 continue
             obs, cares, cams, used, mconf = cluster_fit_data[dp.name]
             fit = _fit_candidates_for(obs, cares, cams, cand_cls, states)
