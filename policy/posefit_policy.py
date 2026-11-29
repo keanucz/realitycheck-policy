@@ -134,6 +134,9 @@ class PoseFitPolicy(Policy):
 
         self._episode_id = episode_id
         self._task_id = str(obs.get("task_id", ""))
+        # set the router's task id at episode start, before ANY routing or inventory check of this episode
+        from policy.posefit import task_router as _task_router_reset
+        _task_router_reset.set_task_id(self._task_id)
         self._phase = "survey"
         self._survey_wp_idx = 0
         self._survey_frames = []
@@ -231,6 +234,10 @@ class PoseFitPolicy(Policy):
 
         self._rescan_done = True
         self._env.set_scene(instruction, fix_est, discovered)
+        # task id gate for the ring + second-goal routing (task_router.RC_ROUTER_RING2_TASKS); routing runs in
+        # GeneralController.__init__, so the id must be set first
+        from policy.posefit import task_router as _task_router
+        _task_router.set_task_id(getattr(self, "_task_id", None))
         self._ctrl = GeneralController(self._env)
         self._ctrl.task_id = getattr(self, "_task_id", None)
         self._phase = "execute"
