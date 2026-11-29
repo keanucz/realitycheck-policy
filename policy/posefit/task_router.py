@@ -22,18 +22,19 @@ import numpy as np
 # ---------------------------------------------------------------------------
 
 PART_RE = re.compile(r"\b(bolts?|nuts?|washers?)\b")
-SEAT_RE = re.compile(r"\b(trays?|hex pockets?|pockets?|holes?|bores?)\b")
+SEAT_RE = re.compile(r"\b(trays?|hex pockets?|pockets?|holes?|bores?|sockets?)\b")
 NEAR_RE = re.compile(r"\b(?:nearer|nearest|closer|closest)\s+(?:to\s+)?the\s+(tray|robot|base)\b")
 FAR_RE = re.compile(r"\b(?:farther|further|farthest|furthest)\s+(?:from\s+)?the\s+(tray|robot|base)\b")
 SMALL_RE = re.compile(r"\b(small|smaller|smallest|short|shorter|shortest|thin|thinner|thinnest|little|littlest)\b")
 MIDDLE_RE = re.compile(r"\b(middle(?:[\s-]sized|[\s-]length)?|mid[\s-]length|mid[\s-]sized|medium(?:[\s-]sized|[\s-]length)?|median)\b|\bneither\s+(?:the\s+)?(?:shortest|smallest|longest|largest)\s+nor\s+(?:the\s+)?(?:longest|largest|shortest|smallest)\b")
 LARGE_RE = re.compile(r"\b(large|larger|largest|big|bigger|biggest|long|longer|longest|thick|thicker|thickest|widest)\b")
-STAND_RE = re.compile(r"\b(stand|standing|upright|vertical(?:ly)?|upside[\s-]down|inverted|on its head|head down|head-down)\b")
+STAND_RE = re.compile(r"\b(stand|stands|standing|upright|vertical(?:ly)?|upside[\s-]down|inverted|on its head|head down|head-down"
+                      r"|head[\s-]first|head\s+at\s+the\s+bottom|shank\s+up(?:wards?)?|shank\s+(?:points?|pointing|facing|faces)\s+(?:straight\s+)?up(?:wards?)?)\b")
 STACK_RE = re.compile(r"\b(onto|over|around|through|on top of)\b")
 PLURAL_RE = re.compile(r"\b(all(?:\s+(?:three|two|four|\d+))?|both|each|every)\b")
 SIZE_BEFORE_RE = re.compile(r"\bm(\d{2})(?:x\d+)?\s+(?:\w+\s+)?$")
 SIZE_AFTER_RE = re.compile(r"^\w+\s+m(\d{2})(?:x\d+)?\b")
-SEAT_SIZE_RE = re.compile(r"\bm(\d{2})\s+(?:hex\s+)?(?:bore|hole|pocket)\b")
+SEAT_SIZE_RE = re.compile(r"\bm(\d{2})\s+(?:hex\s+)?(?:bore|hole|pocket|socket)\b")
 SEAT_SIZE_WORD_RE = re.compile(
     r"\b(?:small|smaller|smallest|middle|middle-sized|medium|large|larger|largest|big|bigger|biggest|widest)\s+"
     r"(?:m\d{2}\s+)?(?:hex\s+)?(?:hole|bore|pocket|tray)\b"
@@ -93,6 +94,169 @@ _AFTER_MID_RE = re.compile(r"^([^,.;?!]+?)\s+(?:after|once)\s+(?!that\b)([^.;?!]
 
 _KIT_SIZE_RE = re.compile(r"m(\d{2})", re.I)
 
+# --- Organiser-style wording robustness (state descriptions, landmarks, fronted phrases) ---------------
+_SEAT_W = r"(?:hex\s+pockets?|pockets?|holes?|bores?|trays?|bins?|recess(?:es)?|openings?)"
+# "Without moving the standing bolt, slide the washer onto it." -> the side note names the part "it" means
+_FRONT_WITHOUT_RE = re.compile(
+    r"^\s*without\s+(?:disturbing|touching|moving|knocking(?:\s+over)?|tipping(?:\s+over)?|nudging|toppling)\s+"
+    r"((?:the|that)\s+[^,.;]*?\b(?:bolt|nut|washer))\s*,\s*([^.;]+?)\s*([.!]?)\s*$",
+    re.I,
+)
+# A sentence or clause that only says how a part is now: "The M24 bolt is standing on its head." /
+# "the nut standing on a flat" / "the bolt that stands head-down". It names no goal pose, only which part is meant:
+# it is rewritten as an adjective before the noun ("the M24 standing bolt"), which part selection reads.
+_STATE_PHRASE = (r"(?:upright|vertical(?:ly)?|on\s+its\s+head|on\s+(?:a|one\s+of\s+its)\s+flats?|on\s+its\s+(?:side|edge|end)|"
+                 r"head[\s-]down|upside[\s-]down|on\s+the\s+table|flat|against\s+(?:the|a)\s+\w+)")
+_STATE_VERB = r"(?:standing|stands|lying|lies|resting|rests|sitting|sits|leaning|leans|propped|tilted|balanced|inverted)"
+_STATE_COPULA_RE = re.compile(
+    r"\b((?:bolt|nut|washer))\s+(?:is|are|was|stays|remains|has\s+been)\s+(?:already\s+|currently\s+|now\s+|still\s+)?"
+    r"(?:standing|upright|vertical|lying|resting|sitting|leaning|propped|tilted|balanced|inverted|upside[\s-]down|head[\s-]down|"
+    r"on\s+its\s+head|on\s+its\s+side|on\s+a\s+flat|on\s+its\s+edge|flat)"
+    r"(?:\s+(?:upright|on\s+its\s+head|on\s+(?:a|one\s+of\s+its)\s+flats?|on\s+its\s+(?:side|edge|end)|head[\s-]down|"
+    r"on\s+the\s+table|near\s+the\s+\w+|against\s+(?:the|a)\s+\w+|flat))*",
+    re.I,
+)
+_STATE_REL_RE = re.compile(
+    # "the bolt that is standing on its head" / "the bolt, which is leaning" / "the bolt stands on its head"
+    r"\b((?:bolt|nut|washer))(?:\s*,)?\s+(?:(?:that|which)\s+(?:is\s+|are\s+)?(?:already\s+|currently\s+|now\s+)?"
+    r"(?:" + _STATE_VERB + r"(?:\s+" + _STATE_PHRASE + r")*|" + _STATE_PHRASE + r")"
+    r"|(?:stands|lies|rests|sits|leans)\s+" + _STATE_PHRASE +
+    # bare participle "the nut standing on a flat" unless it says where the part goes ("standing ... in the tray")
+    r"|(?:standing|lying|resting|sitting|leaning|propped|tilted)\s+" + _STATE_PHRASE + r"(?!\s+(?:in|into|inside|within|on|onto|at|to)\b))",
+    re.I,
+)
+
+
+def _state_adjective(phrase: str) -> str:
+    """The pose a state description gives the part, as an adjective ('' when it says nothing about the pose)."""
+    low = phrase.lower()
+    if re.search(r"\blean|\bpropped|\btilted|\bagainst\b", low):
+        return "leaning"
+    if re.search(r"\bly|\blies\b|on\s+its\s+side|\bflat\b(?!s)", low) and not re.search(r"on\s+(?:a|one\s+of\s+its)\s+flat", low):
+        return "lying"
+    if re.search(r"\bstand|upright|vertical|on\s+its\s+head|head[\s-]down|upside|inverted|on\s+(?:a|one\s+of\s+its)\s+flat|on\s+its\s+(?:edge|end)", low):
+        return "standing"
+    return ""
+
+
+# "over the hole for / that fits / that matches the M24 bolt": the bolt only names the hole (a landmark)
+_LANDMARK_RE = re.compile(
+    r"\b(over|onto|on\s+top\s+of|on|above|across|atop)\s+(the\s+)?((?:matching\s+)?)(hole|bore)\s+"
+    r"(?:for|that\s+(?:fits|matches|suits)|which\s+(?:fits|matches)|matching|sized\s+for|that\s+is\s+sized\s+for)\s+"
+    r"(?:the\s+|its\s+)?((?:[\w×-]+\s+){0,3}?)bolt('s)?\b(?:\s+(?:size|diameter))?",
+    re.I,
+)
+# "Into its matching hex pocket, place the M24 nut." -> "place the M24 nut into its matching hex pocket."
+_FRONT_FILLER = r"((?:(?:now|please|kindly|then|first|next|finally)\s*,?\s+)*)"
+_FRONT_SEAT_RE = re.compile(
+    r"^\s*" + _FRONT_FILLER + r"((?:into|in|inside|within|onto|over|on\s+top\s+of|on|above)\s+(?:the|its|their|a)\s+[^,.;]*?\b"
+    + _SEAT_W + r"\b[^,.;]*?)\s*,\s*([^.;]+?)\s*([.!;]|$)(.*)$",
+    re.I | re.S,
+)
+# "Onto the upright bolt, guide the washer." -> "Guide the washer onto the upright bolt."
+_FRONT_BASE_RE = re.compile(
+    r"^\s*" + _FRONT_FILLER + r"((?:onto|on\s+top\s+of|on|over|around|down\s+over)\s+(?:the|that|this)\s+(?:[\w×-]+\s+){0,4}?bolt)"
+    r"\s*,\s*([^.;]+?)\s*([.!;]|$)(.*)$",
+    re.I | re.S,
+)
+_PRONOUN_BASE_RE = re.compile(
+    r"^\s*(?:it\b(?!s)|its\s+(?:shank|shaft|stem|threads?|threaded\s+(?:end|shank|part))\b|the\s+(?:shank|shaft)\b"
+    r"(?!\s+of\b))"
+)
+_DESCRIPTOR = (r"(?:standing|upright|vertical|inverted|m\d{2}(?:x\d+)?|\d+|mm|hex|other|same|threaded|flat|"
+               r"small|smaller|smallest|short|shorter|shortest|large|larger|largest|long|longer|longest|big|bigger|"
+               r"biggest|middle|middle-sized|medium)")
+_ON_PART_RE = re.compile(r"^\s*(?:top\s+of\s+)?(?:the|a|an|that|this)\s+(?:" + _DESCRIPTOR + r"\s+){0,3}(bolt|nut|washer)s?\b")
+_THROUGH_WASHER_RE = re.compile(r"\bthrough\s+(?:the\s+|a\s+)?(?:m\d{2}\s+)?washer\b")
+_STACK_EVIDENCE_RE = re.compile(
+    r"\bstack(?:ed|ing)?\b|\btogether\b|\bthrough\s+(?:it|the\s+(?:m\d{2}\s+)?washer)\b|\bwasher\s+(?:first|underneath|beneath|below|under)\b"
+    r"|\bunder(?:neath)?\s+(?:its|the\s+bolt'?s?)\s+head\b|\bwith\s+the\s+washer\s+(?:under|beneath|below|on|between|around)"
+    r"|\b(?:with|using)\s+the\s+(?:m\d{2}\s+)?bolt\b|^\s*bolt\s+the\s+washer\b"
+)
+_RESULT_LEAD_RE = re.compile(
+    r"\b(?:so(?:\s+that)?|make\s+sure(?:\s+that)?|ensure(?:\s+that)?|until|such\s+that)\s+(?:the\s+)?(?:[\w×-]+\s+){0,2}$", re.I)
+_ANY_PART_RE = re.compile(r"\b(?:bolts?|nuts?|washers?|screws?|fasteners?|spacers?|rings?|shims?)\b", re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|never|don't|do\s+not|avoid|ignore|keep|leave|without|hold\s+still)\b")
+
+
+def _rewrite_wording(text: str) -> str:
+    """Rewrite organiser-style wordings the clause grammar below cannot read into an equivalent plain form.
+
+    Each rewrite needs a specific grammatical shape (a fronted side note, a state description, a landmark, a
+    fronted seat phrase), so every wording without that shape passes through byte-identically.
+    """
+    out = text
+    m = _FRONT_WITHOUT_RE.match(out)
+    if m and re.search(r"\b(?:it|its)\b", m.group(2), re.I) and _ANY_PART_RE.search(m.group(2)):
+        main, np_ = m.group(2), m.group(1)
+        main = re.sub(r"\bit\b(?!s)", np_, main, count=1, flags=re.I)
+        main = re.sub(r"\bits\b", np_ + "'s", main, count=1, flags=re.I)
+        out = main[:1].upper() + main[1:] + (m.group(3) or ".")
+    out = re.sub(r"\b(?:box|container|receptacle)\b", "tray", out, flags=re.I)
+    # "Keep the M16 bolt out of the tray and ..." / "The M24 bolt must not be placed in any hole." are side notes
+    out = re.sub(r"^\s*keep\s+(?:the|all|any)\s+[^,.;]*?\bout\s+of\s+(?:the|any)\s+[\w\s]*?(?:tray|holes?|bores?|pockets?|fixture)"
+                 r"\s*(?:,\s*(?:and\s+)?|\s+and\s+)(?=\w)", "", out, flags=re.I)
+    out = " ".join(s_ for s_ in re.split(r"(?<=[.;!?])\s+", out) if not re.search(
+        r"\b(?:must|should|may|can)\s*(?:not|never)\s+(?:be\s+)?(?:placed|put|moved|inserted|seated|touched|dropped)\b"
+        r"|\b(?:mustn't|shouldn't)\b", s_, re.I))
+    out = re.sub(r",\s*not\s+(?:through|on|onto|over|into|inside|around)\s+(?:the|a|any)\b[^.;?!]*", "", out, flags=re.I)
+    out = re.sub(r"(?:\s*,\s*|\s+)(?:and\s+)?(?:leave|leaving)\s+the\s+[^,.;]*?\s+(?:standing|lying|sitting|resting)\b[^,.;]*",
+                 "", out, flags=re.I)
+    out = re.sub(r"^(\s*)using\s+(the\s+[^,.;]*?\b(?:bore|hole))\s*,", r"\1In \2,", out, flags=re.I)
+    out = re.sub(r"\bbore[\s-]?hole\b", "bore", out, flags=re.I)
+    out = re.sub(r"\b(its|their)\s+((?:own\s+|matching\s+)?)seat\b(?!\s+(?:the|a)\b)", r"\1 \2socket", out, flags=re.I)
+    # Only a bolt stands on its head or has a length ("the m24x70 fastener", "stand the fastener upright")
+    sents = re.split(r"(?<=[.;!?])\s+", out)
+    out = " ".join(re.sub(r"\bfastener\b", "bolt", s, flags=re.I) if (
+        re.search(r"\bm\d{2}\s*x\s*\d+\s+(?:hex\s+)?fastener|\b(?:standing|upright|vertical)\s+(?:[\w-]+\s+){0,2}fastener", s, re.I)
+        or re.search(r"\b(?:stand|stands|standing|upright|vertical(?:ly)?|head[\s-]down|on\s+its\s+head|shank)\b", s, re.I)
+        or re.search(r"\bnuts?\b", out, re.I))
+        else s for s in sents) if "fastener" in out.lower() else out
+    # Only a bolt passes through a washer or goes into a hole ("insert the 30mm fastener through the spacer")
+    out = re.sub(r"\bfastener\b(?=\s+(?:(?:down\s+)?through|into\s+(?:the|its)\s+(?:[\w-]+\s+){0,2}?(?:hole|bore|opening)))",
+                 "bolt", out, flags=re.I)
+    # ... but "so (that) the bolt stands upright" / "make sure the bolt is standing" say how the part must end up
+    def _state(mm: re.Match[str]) -> str:
+        if _RESULT_LEAD_RE.search(mm.string[max(0, mm.start() - 40):mm.start()]):
+            return mm.group(0)
+        adj = _state_adjective(mm.group(0)[len(mm.group(1)):])
+        return f"{adj} {mm.group(1)}" if adj else mm.group(1)
+
+    out = _STATE_COPULA_RE.sub(_state, out)
+    out = _STATE_REL_RE.sub(_state, out)
+
+    def _landmark(mm: re.Match[str]) -> str:
+        size = re.search(r"\bm(\d{2})", mm.group(5) or "", re.I)
+        word = f"m{size.group(1)} " if size else ""
+        return f"{mm.group(1)} {mm.group(2) or ''}{mm.group(3)}{word}{mm.group(4)}"
+
+    out = _LANDMARK_RE.sub(_landmark, out)
+    out = re.sub(r"\b(over|onto|on\s+top\s+of|above|atop)\s+the\s+bolt's\s+((?:matching\s+)?)(hole|bore)\b",
+                 r"\1 the \2\3", out, flags=re.I)
+    # The bolt's centre / the hole in the washer is the washer itself
+    out = re.sub(r"\bthrough\s+(?:the\s+)?(?:hole|opening|bore|centre|center|middle)\s+(?:in|of)\s+the\s+((?:m\d{2}\s+)?washer)\b",
+                 r"through the \1", out, flags=re.I)
+    out = re.sub(r"\bthrough\s+(?:its|the)\s+(?:centre|center|middle|central\s+hole)\b", "through it", out, flags=re.I)
+    out = re.sub(r",?\s+while\s+(?:leaving|keeping|not\s+touching|avoiding)\b[^.;?!]*", "", out, flags=re.I)
+
+    def _unfront(mm: re.Match[str]) -> str:
+        # Put the fronted phrase right after the main clause's part: "place the M24 nut into its matching hex pocket"
+        main, phrase = mm.group(3), mm.group(2)
+        mp = _ANY_PART_RE.search(main)
+        main = main[:mp.end()] + " " + phrase[:1].lower() + phrase[1:] + main[mp.end():]
+        return (mm.group(1) or "") + main[:1].upper() + main[1:] + (mm.group(4) or ".") + (mm.group(5) or "")
+
+    m = _FRONT_SEAT_RE.match(out)
+    if m and _ANY_PART_RE.search(m.group(3)) and not _ANY_PART_RE.search(
+            re.split(r"\b(?:hex\s+pockets?|pockets?|holes?|bores?|trays?|bins?|recess(?:es)?|openings?)\b",
+                     m.group(2).lower(), 1)[0]):
+        out = _unfront(m)
+    else:
+        m = _FRONT_BASE_RE.match(out)
+        if m and _ANY_PART_RE.search(m.group(3)):
+            out = _unfront(m)
+    return out
+
 
 @dataclass(frozen=True)
 class RoutedGoal:
@@ -107,7 +271,7 @@ class RoutedGoal:
 def _normalise_text(text: str) -> str:
     if not text or not text.strip():
         return ""
-    out = _NEG_CLAUSE_RE.sub("", text.strip())
+    out = _NEG_CLAUSE_RE.sub("", _rewrite_wording(text.strip()))
     # Drop prohibitive sentences
     sents = [s.strip() for s in re.split(r"(?<=[.?!])\s+|;\s*", out) if s.strip()]
     kept = [s for s in sents if not _PROHIBITIVE_SENT_RE.search(s)]
@@ -131,13 +295,40 @@ def _normalise_text(text: str) -> str:
         out = f"{m.group(2)}, then {m.group(1)}{m.group(3)}"
     else:
         m = _AFTER_MID_RE.match(out)
-        if m and PART_RE.search(m.group(1).lower()) and PART_RE.search(m.group(2).lower()) and SEAT_RE.search(m.group(2).lower()):
+        # "once it is flat, insert the bolt ..." is a condition on the first step, not an earlier step
+        cond = m.group(2).split(",", 1)[0].lower() if m else ""
+        if m and PART_RE.search(m.group(1).lower()) and PART_RE.search(m.group(2).lower()) and SEAT_RE.search(m.group(2).lower()) \
+                and not ("," in m.group(2) and not PART_RE.search(cond)):
             out = f"{m.group(2)}, then {m.group(1)}{m.group(3)}"
     return out
 
 
+# Descriptors of which part is meant (not goal fields): read by route_task_detailed, stripped by parse_instruction
+_DESCRIPTOR_KEYS = ("part_pose", "on_size_mm", "on_size_rel", "on_pose")
+_POSE_ADJ_RE = re.compile(r"\b(standing|upright|vertical|inverted|leaning|tilted|propped|lying|flat|horizontal)\s+(?:[\w×-]+\s+){0,2}$")
+
+
+def _pose_adj(np_text: str) -> str | None:
+    m = _POSE_ADJ_RE.search(np_text)
+    if not m:
+        return None
+    w = m.group(1)
+    return "leaning" if w in ("leaning", "tilted", "propped") else ("lying" if w in ("lying", "flat", "horizontal") else "standing")
+
+
+def _np_size(np_text: str) -> tuple[int | None, str | None]:
+    ms = re.search(r"\bm(\d{2})(?:x\d+)?\b", np_text)
+    rel = "small" if SMALL_RE.search(np_text) else ("large" if LARGE_RE.search(np_text) else None)
+    return (int(ms.group(1)) if ms else None), rel
+
+
 def parse_instruction(instruction: str) -> list[dict[str, Any]]:
     """Parse an instruction string into ordered goal clauses."""
+    return [{k: v for k, v in g.items() if k not in _DESCRIPTOR_KEYS} for g in _parse_detailed(instruction)]
+
+
+def _parse_detailed(instruction: str) -> list[dict[str, Any]]:
+    """parse_instruction plus descriptors of the parts meant (the moved part's pose, the base part's size/pose)."""
     norm = _normalise_text(instruction)
     if not norm:
         return []
@@ -160,7 +351,13 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
     seats = [(m.start(), m.group(1)) for m in SEAT_RE.finditer(masked)]
 
     clauses: list[dict[str, Any]] = []
+    base_mentions: set[int] = set()
+    clause_texts: list[str] = []
+    clause_pos: list[int] = []
     for i, (pos, shape) in enumerate(parts):
+        if pos in base_mentions:
+            # The part another clause is placed on/over ("the washer on the bolt that stands on its head")
+            continue
         nxt = parts[i + 1][0] if i + 1 < len(parts) else len(masked)
         prev = parts[i - 1][0] if i else 0
         after = [s for s in seats if pos < s[0] < nxt]
@@ -184,15 +381,41 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
         )
 
         on = None
+        base_np: str | None = None      # the words naming the part this one goes on ("the standing m24")
+        base_ref: dict[str, Any] | None = None
         m = STACK_RE.search(clause)
         if m:
             rest = masked[pos + m.end():]
             pm, sm = PART_RE.search(rest), SEAT_RE.search(rest)
-            if pm and (sm is None or pm.start() < sm.start()):
+            if pm and (sm is None or pm.start() < sm.start()) and not (re.match(r"^\s*it\b", rest) and clauses):
                 on = pm.group(1).rstrip("s")
+                base_mentions.add(pos + m.end() + pm.start())
+                base_np = rest[:pm.start()]
             elif re.match(r"^\s*it\b", rest) and clauses:
                 # Pronoun back-reference ("Place the washer over the M30 hole, then insert the bolt through it.")
                 on = clauses[-1]["shape"]
+                base_ref = clauses[-1]
+        if on is None:
+            # "Put the washer on the upright bolt" / "slide the washer down its shank" / "around its shank"
+            for mo in re.finditer(r"\b(?:on|onto|over|around|down|along|about)\b", clause):
+                rest = masked[pos + mo.end():]
+                mp = _ON_PART_RE.match(rest)
+                sm = SEAT_RE.search(rest)
+                if mp and mo.group(0) == "on" and (sm is None or mp.start(1) < sm.start()):
+                    if mp.group(1) != shape:
+                        on = mp.group(1)
+                        base_mentions.add(pos + mo.end() + mp.start(1))
+                        base_np = rest[:mp.start(1)]
+                    break
+                if mo.group(0) != "on" and _PRONOUN_BASE_RE.match(rest) and not re.match(r"^\s*it\b(?!s)", rest):
+                    base_ref = next((c for c in reversed(clauses) if c["shape"] != shape), None)
+                    ref = base_ref["shape"] if base_ref is not None else None
+                    ref = ref or next((sh for p0, sh in reversed(raw_parts) if p0 < pos and sh != shape), None)
+                    if ref is not None:
+                        on = ref
+                    break
+        if shape == "bolt" and on != "washer" and _THROUGH_WASHER_RE.search(clause):
+            on = "washer"
 
         seat_kind = {
             "tray": "tray",
@@ -205,7 +428,18 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
             "hex pockets": "pocket",
             "pocket": "pocket",
             "pockets": "pocket",
+            # a generic "socket" is the fixture seat that suits the part: a hex pocket for a nut, else a hole
+            "socket": "pocket" if shape == "nut" else "hole",
+            "sockets": "pocket" if shape == "nut" else "hole",
         }.get(seat_word)
+        if seat_kind is None and on is None and clauses and clauses[-1]["seat_kind"] is not None and clauses[-1]["on"] is None:
+            # Elided second goal: "Place the M24 bolt in the tray, then the M30 nut." takes the same kind of seat
+            prev_seats = [s for s in seats if s[0] < pos]
+            gap = masked[prev_seats[-1][0]:pos] if prev_seats else ""
+            if re.fullmatch(r"\w+(?:\s+\w+)?\s*,?\s*(?:and\s+)?(?:then\s+)?(?:also\s+)?(?:the|a|an)\s+(?:[\w×-]+\s+){0,2}", gap) \
+                    and not re.search(r"\b(?:stays?|remains?|is|are|must|should)\b", clause):
+                prev_kind = clauses[-1]["seat_kind"]
+                seat_kind = "tray" if prev_kind == "tray" else ("pocket" if shape == "nut" else "hole" if shape == "bolt" else None)
 
         mb = SIZE_BEFORE_RE.search(masked[max(prev, pos - 16):pos])
         ma = SIZE_AFTER_RE.search(masked[pos:pos + 24])
@@ -227,6 +461,15 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
             elif re.search(r"\b(?:smallest)\s+(?:hex\s+)?pocket\b", clause):
                 seat_mm = 24
 
+        if base_np is not None:
+            on_size_mm, on_size_rel = _np_size(base_np)
+            on_pose = _pose_adj(base_np + " ")
+        elif base_ref is not None:
+            on_size_mm, on_size_rel, on_pose = base_ref["size_mm"], base_ref["size_rel"], base_ref.get("part_pose")
+        else:
+            on_size_mm = on_size_rel = on_pose = None
+        clause_texts.append(clause)
+        clause_pos.append(pos)
         clauses.append({
             "shape": shape,
             "size_rel": size_rel,
@@ -234,11 +477,16 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
             "spatial": spatial,
             "seat_kind": seat_kind,
             "seat_mm": seat_mm,
-            "pose": "standing" if (STAND_RE.search(clause) and on is None and seat_kind == "tray") else None,
+            "pose": "standing" if ((STAND_RE.search(clause) or re.search(r"\bstand\b", masked[max(prev, pos - 40):pos]))
+                                   and on is None and seat_kind == "tray" and shape == "bolt") else None,
             "on": on,
             "ordered": ordered,
             "plural": is_plural,
             "order_dir": order_dir,
+            "part_pose": _pose_adj(masked[max(prev, pos - 32):pos]),
+            "on_size_mm": on_size_mm,
+            "on_size_rel": on_size_rel,
+            "on_pose": on_pose,
         })
 
     # Propagate shared seat backward ("Move the M16 bolt and the M24 bolt into the tray" /
@@ -251,11 +499,22 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
                     cur["seat_kind"] = nxt_c["seat_kind"]
                     cur["plural"] = False
                     nxt_c["plural"] = False
+        elif (cur["seat_kind"] is None and cur["on"] is None and cur["shape"] != nxt_c["shape"]
+              and nxt_c["seat_kind"] == "tray" and nxt_c["on"] is None
+              and re.fullmatch(r"\w+s?\s*,?\s+and\s+(?:the|a|an)\s+(?:[\w×-]+\s+){0,2}", clause_texts[i])):
+            # Different parts sharing one seat: "Put the M24 bolt and the M30 nut in the tray."
+            cur["seat_kind"] = "tray"
 
     # Merge back-references ("Pick up the bolt and place it in the tray")
     merged: list[dict[str, Any]] = []
-    for c in clauses:
+    for ci, c in enumerate(clauses):
         if merged and c["seat_kind"] is None and c["on"] is None and merged[-1]["shape"] == c["shape"]:
+            # "... in the tray so that the bolt is standing on its head": the back-reference names the goal pose
+            m_prev = merged[-1]
+            if (m_prev["shape"] == "bolt" and m_prev["seat_kind"] == "tray" and m_prev["on"] is None
+                    and m_prev["pose"] is None and STAND_RE.search(clause_texts[ci])
+                    and _RESULT_LEAD_RE.search(masked[max(0, clause_pos[ci] - 40):clause_pos[ci]])):
+                merged[-1] = {**m_prev, "pose": "standing"}
             continue
         if merged and merged[-1]["seat_kind"] is None and merged[-1]["on"] is None and merged[-1]["shape"] == c["shape"]:
             prev_c = merged[-1]
@@ -264,10 +523,84 @@ def parse_instruction(instruction: str) -> list[dict[str, Any]]:
                 "size_rel": c["size_rel"] or prev_c["size_rel"],
                 "size_mm": c["size_mm"] or prev_c["size_mm"],
                 "spatial": c["spatial"] or prev_c["spatial"],
+                "part_pose": c["part_pose"] or prev_c["part_pose"],
             }
             continue
         merged.append(c)
-    return [c for c in merged if c["seat_kind"] is not None or c["on"] is not None]
+    goals = [c for c in merged if c["seat_kind"] is not None or c["on"] is not None]
+    return _canonical_goals(goals, masked, ordered)
+
+
+def _blank_goal(shape: str, ordered: bool) -> dict[str, Any]:
+    return {"shape": shape, "size_rel": None, "size_mm": None, "spatial": None, "seat_kind": None, "seat_mm": None,
+            "pose": None, "on": None, "ordered": ordered, "plural": False, "order_dir": None,
+            "part_pose": None, "on_size_mm": None, "on_size_rel": None, "on_pose": None}
+
+
+def _canonical_goals(goals: list[dict[str, Any]], t: str, ordered: bool) -> list[dict[str, Any]]:
+    """Repair goal lists whose clauses were read but combined wrongly; unchanged for every well-formed list."""
+    shapes = [g["shape"] for g in goals]
+    # A washer-and-bolt stack in a hole: the washer goes in the hole first, the bolt through it into the same hole
+    bolts_hole = [g for g in goals if g["shape"] == "bolt" and g["seat_kind"] == "hole"]
+    bolts_on_w = [g for g in goals if g["shape"] == "bolt" and g["on"] == "washer"]
+    washers = [g for g in goals if g["shape"] == "washer"]
+    canonical_stack = (len(goals) == 2 and goals[0]["shape"] == "washer" and goals[0]["seat_kind"] == "hole"
+                       and goals[1]["shape"] == "bolt" and goals[1]["on"] == "washer")
+    w_hole_only = (not bolts_hole and not bolts_on_w and len(goals) == 1 and goals[0]["shape"] == "washer"
+                   and goals[0]["seat_kind"] == "hole" and re.search(r"\bbolt", t) and _STACK_EVIDENCE_RE.search(t))
+    # "Put the washer on the M24 bolt and insert the bolt into the M24 bore." is the same stack
+    w_on_bolt = any(g["shape"] == "washer" and g["on"] == "bolt" for g in goals)
+    if not canonical_stack and set(shapes) <= {"bolt", "washer"} and (bolts_hole or bolts_on_w or w_hole_only) \
+            and (bolts_on_w or (w_on_bolt and bolts_hole)
+                 or (PART_RE.search(t) and re.search(r"\bwasher", t) and _STACK_EVIDENCE_RE.search(t))):
+        b_src = bolts_hole + [g for g in bolts_on_w if g not in bolts_hole]
+        if not b_src:
+            # "Put the bolt and washer together in the M30 hole."
+            nb = _blank_goal("bolt", True)
+            ms = re.search(r"\bm(\d{2})(?:x\d+)?\s+(?:\w+\s+)?bolt", t)
+            nb["size_mm"] = int(ms.group(1)) if ms else None
+            nb["seat_mm"] = goals[0]["seat_mm"]
+            b_src = [nb]
+        if b_src and re.search(r"\bwasher", t):
+            b = dict(b_src[0])
+            for g in b_src[1:]:
+                for k in ("size_rel", "size_mm", "spatial", "seat_mm", "part_pose"):
+                    b[k] = b[k] if b[k] is not None else g[k]
+            b.update({"seat_kind": "hole", "on": "washer", "pose": None, "ordered": True, "plural": False})
+            w_src = next((g for g in washers if g["seat_kind"] == "hole"), washers[0] if washers else None)
+            w = dict(w_src) if w_src is not None else _blank_goal("washer", True)
+            w.update({"seat_kind": "hole", "on": None, "pose": None, "ordered": True, "plural": False,
+                      "seat_mm": w.get("seat_mm") or b.get("seat_mm")})
+            return [w, b]
+    # A washer placed on a bolt (ring) whose base bolt mention also produced a stray goal of its own
+    if len(goals) == 2 and goals[0]["shape"] == "washer" and goals[0]["on"] == "bolt" and goals[0]["seat_kind"] is None \
+            and goals[1]["shape"] == "bolt" and goals[1]["seat_kind"] is None:
+        return goals[:1]
+    if goals:
+        return goals
+    # Never hold when the wording names exactly one kind of part and one kind of seat (and no negation)
+    if _NEGATION_RE.search(t):
+        return goals
+    kinds = {m.group(1).rstrip("s") for m in PART_RE.finditer(t)}
+    seat_words = {m.group(1) for m in SEAT_RE.finditer(t)}
+    seat_kinds = {("tray" if w.startswith("tray") else "pocket" if ("pocket" in w or (w.startswith("socket") and kinds == {"nut"})) else "hole") for w in seat_words}
+    if len(kinds) == 1 and len(seat_kinds) == 1:
+        shape, seat_kind = kinds.pop(), seat_kinds.pop()
+        g = _blank_goal(shape, ordered)
+        g["seat_kind"] = seat_kind
+        ms = re.search(r"\bm(\d{2})(?:x\d+)?\s+(?:\w+\s+)?" + shape, t)
+        g["size_mm"] = int(ms.group(1)) if ms else None
+        ss = SEAT_SIZE_RE.search(t)
+        g["seat_mm"] = int(ss.group(1)) if ss else None
+        g["size_rel"] = "small" if SMALL_RE.search(t) else ("large" if LARGE_RE.search(t) else None)
+        if shape == "bolt" and seat_kind == "tray" and STAND_RE.search(t):
+            g["pose"] = "standing"
+        return [g]
+    if kinds == {"washer", "bolt"} and not seat_kinds and re.search(r"\b(?:on|onto|over|around|down|shank)\b", t):
+        g = _blank_goal("washer", ordered)
+        g["on"] = "bolt"
+        return [g]
+    return goals
 
 
 # ---------------------------------------------------------------------------
@@ -441,6 +774,44 @@ def _fits_any_seat(part: dict[str, Any], seat_kind: str, fixture_seats: dict[str
     return _matching_seat(part, seat_kind, None, fixture_seats, used_seats) is not None
 
 
+_POSE_NEAR = {"standing": ("leaning",), "leaning": ("standing",)}
+
+
+def _pose_filter(cands: list[dict[str, Any]], want: str | None, shape: str) -> list[dict[str, Any]]:
+    """Keep the candidates whose detected pose matches the named one ('the leaning bolt', 'the standing bolt').
+
+    Falls back to the nearest pose (standing <-> leaning) and then to all candidates, so a perception pose error
+    never leaves the goal without a part."""
+    if not want or len(cands) <= 1:
+        return cands
+    if shape == "nut" and want == "standing":
+        want = "on_edge"
+    exact = [p for p in cands if p.get("pose") == want]
+    if exact:
+        return exact
+    close = [p for p in cands if p.get("pose") in _POSE_NEAR.get(want, ())]
+    return close or cands
+
+
+def _select_base(clause: dict[str, Any], parts: list[dict[str, Any]], part: dict[str, Any]) -> str | None:
+    """The part a goal is placed on ('the standing M24 bolt'): named size, then pose (a washer goes on a standing
+    bolt), then relative size; ties keep the detection order."""
+    on_val = clause.get("on")
+    cands = [p for p in parts if p["shape"] == on_val and p["id"] != part["id"]]
+    if not cands:
+        return None
+    if clause.get("on_size_mm") is not None:
+        exact = [p for p in cands if p.get("size_mm") == clause["on_size_mm"]]
+        cands = exact or cands
+    want = clause.get("on_pose") or ("standing" if (on_val == "bolt" and part["shape"] == "washer") else None)
+    cands = _pose_filter(cands, want, on_val)
+    if clause.get("on_size_rel") == "small" and len(cands) > 1:
+        cands = [min(cands, key=lambda p: p["scale"])]
+    elif clause.get("on_size_rel") == "large" and len(cands) > 1:
+        cands = [max(cands, key=lambda p: p["scale"])]
+    return cands[0]["id"]
+
+
 def _select_part(
     clause: dict[str, Any],
     parts: list[dict[str, Any]],
@@ -467,6 +838,9 @@ def _select_part(
         exact = [p for p in cands if p.get("size_mm") == wanted_mm]
         if exact:
             cands = exact
+
+    # 1b. Pose descriptor of the part ("the leaning bolt", "the bolt lying on its side")
+    cands = _pose_filter(cands, clause.get("part_pose"), shape)
 
     # 2. Spatial rule ("nearer the tray", "closer to the robot")
     spatial = clause.get("spatial")
@@ -505,7 +879,7 @@ def route_task_detailed(
 ) -> list[RoutedGoal]:
     """Route (instruction, goal_images, detected_parts, fixture_seats) to ordered RoutedGoals."""
     parts = _normalise_parts(detected_parts)
-    clauses = parse_instruction(instruction)
+    clauses = _parse_detailed(instruction)
     base = np.asarray(base_xy, dtype=float)[:2]
 
     routed: list[RoutedGoal] = []
@@ -550,9 +924,11 @@ def route_task_detailed(
             # Stack on another part (no fixture seat) — resolve generic shape to actual part_id
             on_val = clause.get("on")
             if on_val in ("bolt", "nut", "washer"):
-                base_p = next((p for p in parts if p["shape"] == on_val and p["id"] != part["id"]), None)
-                if base_p is not None:
-                    on_val = base_p["id"]
+                resolved = _select_base(clause, parts, part)
+                if resolved is None:
+                    # nothing detected to place it on: no goal rather than a part id the controller cannot find
+                    continue
+                on_val = resolved
             routed.append(RoutedGoal(
                 part_id=part["id"],
                 target_seat="",
@@ -582,7 +958,11 @@ def route_task_detailed(
     # Normalize stacked washer+bolt over a bore while preserving any additional non-stack goals (e.g. stack + nut)
     bolt_on_washer = next((g for g in routed if g.shape == "bolt" and g.on and ("washer" in g.on or any(p["id"] == g.on and p["shape"] == "washer" for p in parts))), None)
     if bolt_on_washer is not None:
-        w_part = next((p for p in parts if p["shape"] == "washer"), None)
+        # the washer the instruction routed (not the first washer detected, which may be clutter)
+        w_routed = next((g.part_id for g in routed if g.shape == "washer"), None)
+        washers = [p for p in parts if p["shape"] == "washer"]
+        w_part = next((p for p in washers if p["id"] == w_routed), None) or (
+            max(washers, key=lambda p: p["scale"]) if washers else None)
         b_part = next((p for p in parts if p["id"] == bolt_on_washer.part_id), None)
         if w_part is not None and b_part is not None:
             bore_seat = bolt_on_washer.target_seat or next(
