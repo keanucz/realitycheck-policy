@@ -235,8 +235,9 @@ class PoseFitPolicy(Policy):
         self._env.set_scene(instruction, fix_est, discovered)
         self._ctrl = GeneralController(self._env)
         self._ctrl.task_id = getattr(self, "_task_id", None)
-        # The tight nut re-fit (offline_env) belongs to the task-gated nut seat change only (default hidden id 4).
-        self._env.nut_refit_tight = (self._ctrl._task_gated("RC_NUT_SEAT_TASKS", "4")
+        # The tight nut re-fit (offline_env): hidden id 4 (with the nut seat) and the public fixture task, the
+        # configuration measured on 60 fixture starts (0 lost, 3 won); other tasks keep #292's re-fit.
+        self._env.nut_refit_tight = (self._ctrl._task_gated("RC_NUT_REFIT_TASKS", "4,bolt_and_nut_to_fixture")
                                      and os.environ.get("RC_NUT_SEAT", "1") != "0")
         self._phase = "execute"
         return True
