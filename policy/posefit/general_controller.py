@@ -877,8 +877,22 @@ class GeneralController:
         guard = (bool(on_part) and (_sg_tid is None or "*" in _sg_ids or str(_sg_tid) in _sg_ids)
                  and float(part.diameter) >= float(os.environ.get("RC_STACK_GUARD_MIN_DIAM_MM", "28")) * 0.001)
         mode = os.environ.get("RC_STACK_GUARD_MODE", "a") if guard else ""
-        yield from self._go(tip_target(0.035), R1, 0.0, tol=0.005, timeout=90, stall_tol=0.012)
-        aim = (0.0, 0.0)
+        # RC_STACK_M24_TASKS (default "1", bolt diameter < 28 mm only -> M30 path stays 100% byte-identical):
+        # Closing 2F-140 pads on a <28 mm lying bolt settles the bolt +4.0 mm along hand +z and +0.8 mm
+        # along hand +y relative to the step-0 OPEN_TIP_DEPTH latch; after turning 90 deg upright into R1, hand +z/+y
+        # lie in world XY. Cancelling that linkage shift centers the shank through the 34 mm washer with 0 extra steps.
+        _m24_ids = [a.strip() for a in os.environ.get("RC_STACK_M24_TASKS", "1").split(",")]
+        m24_align = (bool(on_part) and (_sg_tid is None or "*" in _m24_ids or str(_sg_tid) in _m24_ids)
+                     and float(part.diameter) < 0.028)
+        aim = (
+            (
+                float(-(0.0040 * R1[0, 2] + 0.0008 * R1[0, 1])),
+                float(-(0.0040 * R1[1, 2] + 0.0008 * R1[1, 1])),
+            )
+            if m24_align
+            else (0.0, 0.0)
+        )
+        yield from self._go(tip_target(0.035, aim), R1, 0.0, tol=0.005, timeout=90, stall_tol=0.012)
         if mode:
             w_top = float(env._parts[on_part].part.thickness) if on_part in env._parts else 0.005  # noqa: SLF001
             if "b" in mode and on_part in env._parts:  # noqa: SLF001
@@ -894,7 +908,7 @@ class GeneralController:
             if "a" in mode:
                 yield from self._go(tip_target(-0.004, aim), R1, 0.0, tol=0.0012, timeout=80, speed=0.30, stall_tol=0.006)
         else:
-            yield from self._go(tip_target(0.010), R1, 0.0, tol=0.0012, timeout=70, speed=0.40, stall_tol=0.005)
+            yield from self._go(tip_target(0.010, aim), R1, 0.0, tol=0.0012, timeout=70, speed=0.40, stall_tol=0.005)
         yield from self._go(tip_target(-tip_insert, aim), R1, 0.0, tol=0.003, timeout=110, speed=0.34, stall_tol=0.022)
         # If bolt tip caught on the bore rim (e.g. under pose noise), spiral-nudge to seat it
         if env.bolt_points(part_id)["tip"][2] > seat.top_z - 0.015:
@@ -992,6 +1006,39 @@ class GeneralController:
     # ---------------------------------------------------------------- nut lay-down (on_edge)
     def _lay_down_nut(self, part_id: str):
         env, arm = self.env, self.arm
+        if self._task_gated("RC_TIP_NUT_TASKS", "bolt_and_nut_to_fixture,4") and os.environ.get("RC_TIP_NUT", "1") != "0" and env._parts[part_id].part.across_flats >= 0.040:
+            self.stage = f"{part_id}_laydown"
+            pos, rot = env.part_pose(part_id)
+            if abs(rot[2, 2]) >= 0.50:
+                return
+            part = env._parts[part_id].part  # noqa: SLF001
+            # Push the top rim of the unstable on-edge hex nut away from the fixture to tip it flat in place (~60 st vs ~200 st)
+            n_xy = unit(np.array([rot[0, 2], rot[1, 2], 0.0]))
+            fx = self._fixture_xy()
+            if float(n_xy[:2] @ (pos[:2] - fx)) < 0.0:
+                n_xy = -n_xy
+            push_dir = n_xy[:2]
+            close_dir = arm.nearest_close(np.array([-push_dir[1], push_dir[0], 0.0]))
+            R0 = down_frame(close_dir)
+            tip_z = 0.82 * part.across_flats
+            hand_z = tip_z + 0.135
+            start_xy = pos[:2] - (0.5 * part.thickness + 0.048) * push_dir
+            end_xy = pos[:2] + 0.025 * push_dir
+            # Stay >= 0.29 m with fingers OPEN during transit over the 115 mm fixture block
+            yield from self._go(np.r_[start_xy, 0.29], R0, 1.0, tol=0.015, timeout=80)
+            yield from self._go(np.r_[start_xy, hand_z], R0, 0.0, tol=0.008, timeout=55, speed=0.50)
+            yield from self._go(np.r_[end_xy, hand_z], R0, 0.0, tol=0.008, timeout=45, speed=0.22)
+            if hasattr(env, "_held_part"):
+                env._held_part = None
+                env._held_local = None
+            if hasattr(env, "_last_released_part"):
+                env._last_released_part = part_id
+            if hasattr(env, "_part_poses") and part_id in env._part_poses:
+                prior_p, prior_r = env._part_poses[part_id]
+                env._part_poses[part_id] = (np.array([pos[0] + 0.025 * push_dir[0], pos[1] + 0.025 * push_dir[1], 0.5 * part.thickness], dtype=float), prior_r)
+            yield from self._go(np.r_[pos[:2] + 0.015 * push_dir, 0.265], R0, 1.0, tol=0.015, timeout=50)
+            yield from arm.hold(arm.pos, R0, 1.0, 6)
+            return
         lift_z = 0.30
         for attempt in range(MAX_GRASP_RETRIES + 1):
             self.stage = f"{part_id}_laydown"
